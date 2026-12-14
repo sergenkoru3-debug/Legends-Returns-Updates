@@ -1,0 +1,21 @@
+shader_type canvas_item;
+render_mode unshaded;
+#include "res://scenes/coop/valley_light.gdshaderinc"
+varying vec2 world_point;
+
+void vertex() {
+    world_point = (MODEL_MATRIX * vec4(VERTEX,0.0,1.0)).xy;
+}
+
+void fragment() {
+    vec2 p = world_point/38.0;
+    float shoal = abs(UV.y*2.0-1.0);
+    float grain = sin(p.x+sin(p.y*1.6))*cos(p.y*1.3+p.x*0.44);
+    float bank = smoothstep(0.52,0.96,shoal+grain*0.12);
+    vec3 stream = mix(vec3(0.16,0.31,0.29),vec3(0.30,0.41,0.35),0.50+grain*0.35);
+    float wave = sin(UV.x*81.0-TIME*2.2+sin(UV.y*9.0+p.y*0.19));
+    stream += vec3(0.09,0.13,0.11)*smoothstep(0.83,1.0,wave)*max(0.0,grain);
+    vec3 silt = vec3(0.32,0.32,0.22)+grain*0.045;
+    float edge = 1.0-smoothstep(0.75,1.0,shoal+grain*0.08);
+    COLOR = vec4(mix(stream,silt,bank)*valley_light(valley_exposure(world_point)),edge*0.90);
+}
