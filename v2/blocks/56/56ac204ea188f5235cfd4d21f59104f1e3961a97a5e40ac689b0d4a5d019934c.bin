@@ -1,0 +1,94 @@
+shader_type canvas_item;
+render_mode unshaded;
+uniform sampler2D atlas : source_color, filter_linear_mipmap, repeat_disable;
+uniform int scene;
+uniform float time;
+uniform float age;
+uniform float impact;
+uniform float zoom;
+uniform float turn;
+uniform vec2 target;
+uniform vec2 anchor;
+uniform float focus_blur;
+uniform float tunnel;
+uniform float light;
+uniform vec2 shake;
+
+const float ASPECT = 1920.0/864.0;
+
+float hash(vec2 p) {
+    vec3 a = fract(p.xyx * vec3(0.1031,0.1030,0.0973));
+    a += dot(a,a.yzx+33.33);
+    return fract((a.x+a.y)*a.z);
+}
+float noise(vec2 p) {
+    vec2 i=floor(p);
+    vec2 r=fract(p);
+    r=r*r*(3.0-2.0*r);
+    return mix(mix(hash(i),hash(i+vec2(1,0)),r.x),mix(hash(i+vec2(0,1)),hash(i+1.),r.x),r.y);
+}
+
+vec3 atlas_sample(vec2 p, float row, float lod) {
+    return textureLod(atlas, vec2(clamp(p.x,.002,.998), clamp(p.y,.008,.992)*.5+row*.5),lod).rgb;
+}
+
+vec3 sky(vec2 ray, float t) {
+    // Aurora behind the armillary. Three octaves drift at different speeds.
+    vec2 p=vec2(ray.x+.24*ray.y,ray.y*1.6)+vec2(.042*t,-.04*t);
+    float v=noise(p*2.7)+.52*noise(p*6.8-.18*t)+.21*noise(p*18.+.22*t);
+    float radius=length(ray);
+    float corona=exp(-5.4*abs(radius-.375));
+    float sweep = .45+.55*sin(atan(ray.y,ray.x+.0001)*4.+t);
+    vec3 rgb = vec3(.009,.021,.036)+vec3(.009,.106,.118)*pow(v,2.)*(.22+corona);
+    rgb+= vec3(.10,.30,.34)*pow(corona,3.)*sweep*light;
+    return rgb*mix(.4,1.,smoothstep(.18,.36,radius));
+}
+
+void fragment() {
+    vec2 screen=(UV-.5+shake)*vec2(ASPECT,1.);
+    float radius=length(screen);
+    vec3 rgb;
+    if(scene>=8) {
+        rgb=sky(screen,age);
+    } else {
+        vec2 ray=mat2(vec2(cos(turn),sin(turn)),vec2(-sin(turn),cos(turn)))*screen;
+        vec2 p=target+ray/vec2(2.,1.)/zoom;
+        vec2 v=(p-anchor)*vec2(2.,1.);
+        float r=length(v);
+        float a=atan(v.y,v.x+.00001);
+        float row=float(scene%2);
+        rgb=atlas_sample(p,row,focus_blur);
+        if(scene<=1) {
+            // Rays fan out from the portal during the camera descent.
+            if(tunnel>.001) {
+                for(int i=1;i<=6;i++){
+                    rgb+=atlas_sample(p-ray*vec2(.5,1.)*float(i)*.041*tunnel/zoom,row,0.);
+                }
+                rgb/=7.;
+                float beam=pow(.5+.5*cos(68.*a+sin(25.*a)*3.-time*6.),12.);
+                rgb+=vec3(.31,.9,1.)*beam*tunnel*radius;
+            }
+            float caustic=.45+.55*sin(129.*r-time*11.+sin(a*4.-time*3.));
+            rgb+=vec3(.05,.70,.86)*light*(.5+caustic)*exp(-14.*r);
+        } else if (scene==5) {
+            // Animate the light and sparks in the cone of the dragon's breath.
+            vec2 dir=vec2(-.845,.535);
+            float d=dot(v,dir);
+            float w=abs(dot(v,vec2(dir.y,-dir.x)));
+            float f=smoothstep(-.02,.08,d)*(1.-smoothstep(.045,.085+max(d,0.)*.29,w));
+            float rolls=noise(vec2(d*15.-time*13.,w*27.))+noise(vec2(d*31.-time*17.,w*49.))*.45;
+            rgb+=f*(vec3(.92,.44,.03)*pow(rolls,3.)*.52 +vec3(.8,.3,.04)*light);
+            rgb+=vec3(.67,.14,.012)*exp(-r*3.8)*light;
+        } else if (scene==6 || scene==7) {
+            float spokes=pow(.5+.5*cos(a*14.+sin(a*9.+time*3.)+time*2.),9.);
+            vec3 tint=scene==6 ? vec3(.18,.86,1.) : vec3(.99,.64,.19);
+            rgb+=tint*light*(spokes*.44+.66)*exp(-r*3.3);
+        } else {
+            rgb+=vec3(.65,.39,.19)*exp(-9.*r)*light;
+        }
+    }
+    rgb*=1.-.44*smoothstep(.35,1.22,radius);
+    rgb=rgb*(1.+.135*impact);
+    rgb+=(hash(floor(FRAGCOORD.xy)+floor(time*24.)*19.)-.5)*.021;
+    COLOR=vec4(rgb,1.);
+}

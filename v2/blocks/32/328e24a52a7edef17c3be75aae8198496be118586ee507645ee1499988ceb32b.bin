@@ -1,0 +1,53 @@
+shader_type canvas_item;
+render_mode unshaded;
+uniform sampler2D art : source_color, filter_linear_mipmap,repeat_disable;
+uniform vec4 crop;
+uniform float tilt;
+uniform float twist;
+uniform float spin;
+uniform float glint;
+uniform float fade;
+uniform vec3 gem : source_color;
+uniform vec2 center;
+uniform float height;
+varying vec3 projective;
+
+void vertex(){
+    // Project a card of constant proportions. Keep 1/z for perspective-correct sampling.
+    vec2 d=(UV-.5)*vec2(.681,1.)*height;
+    vec3 q=vec3(d.x*cos(twist),d.y,-d.x*sin(twist));
+    q.yz=mat2(vec2(cos(tilt),sin(tilt)),vec2(-sin(tilt),cos(tilt)))*q.yz;
+    q.xy=mat2(vec2(cos(spin),sin(spin)),vec2(-sin(spin),cos(spin)))*q.xy;
+    float scale=1500./(1500.+q.z);
+    VERTEX=center+q.xy*scale;
+    projective=vec3(UV,1.)*scale;
+}
+
+float line(float dist,float w){
+    return 1.-smoothstep(w,w+.0025,abs(dist));
+}
+
+void fragment(){
+    vec2 uv=projective.xy/projective.z;
+    vec2 p=(uv-.5)*vec2(.681,1.);
+    vec2 q=vec2(.3405,.5)-abs(p);
+    float edge=min(min(q.x,q.y),(.7071*(q.x+q.y)-.029));
+    float sweep=exp(-abs(uv.x+.46*uv.y-glint)*9.);
+    float gold=.54+.25*sin(8.*p.y+5.*p.x+twist)+.35*sin(420.*edge);
+    vec3 brass=mix(vec3(.34,.135,.036),vec3(1.,.828,.345),gold);
+    vec3 metal=brass+vec3(.43,.351,.251)*sweep;
+    vec3 rgb=texture(art,crop.xy+uv*crop.zw).rgb;
+    rgb*=1.-.75*smoothstep(.22,.51,length(p));
+    if(edge<.04) rgb=vec3(.012,.053,.069);
+    if(edge<.014 || (edge>.021 && edge<.026) || (edge>.032 && edge<.040)) rgb=metal;
+    float curls=abs(length(q-.072)-.047);
+    if(curls<.003 || abs(q.x+q.y-.135)<.003) rgb=metal;
+    if(abs(q.x-.069)+abs(q.y-.069)<.013) rgb=gem;
+    float r=length(vec2(p.x,q.y-.04));
+    float jewel=abs(p.x)*1.24+abs(q.y-.04);
+    if(jewel<.056) rgb=metal;
+    if(jewel<.035) rgb=gem*(.63+.8*step(.0,p.x)+.33*sign(.042-q.y));
+    rgb+=gem*.36*exp(-r*24.);
+    rgb+=sweep*vec3(.46,.395,.27);
+    COLOR=vec4(rgb,smoothstep(0.,.002,edge)*fade);
+}
