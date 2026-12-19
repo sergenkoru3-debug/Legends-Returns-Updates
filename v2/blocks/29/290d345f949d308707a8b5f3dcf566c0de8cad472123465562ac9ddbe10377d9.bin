@@ -1,0 +1,22 @@
+vec3 spin(vec4 q, vec3 v) {
+ return v+2.0*cross(q.xyz,cross(q.xyz,v)+q.w*v);
+}
+void pose(float key, float cycle, int count, int first, inout vec3 p, inout vec3 n){
+ float t=fract(cycle)*float(count);
+ int row=int(floor(t));
+ int col=int(round(abs(key)))-(key<0.0?1:0);
+ ivec2 a=ivec2(col,first+row);
+ ivec2 b=ivec2(col,first+((row+1)%count));
+ vec3 pt=mix(texelFetch(coords,a,0).xyz,texelFetch(coords,b,0).xyz,fract(t));
+ vec4 qa=texelFetch(dirs,a,0);
+ vec4 qb=texelFetch(dirs,b,0);
+ if(key<0.0){
+  if(dot(qa,qb)<0.0){qb=-qb;}
+  vec4 q=normalize(mix(qa,qb,fract(t)));
+  p=pt+spin(q,p);
+  n=spin(q,n);
+ }else{
+  p=pt;
+  n=normalize(mix(qa.xyz,qb.xyz,fract(t)));
+ }
+}
