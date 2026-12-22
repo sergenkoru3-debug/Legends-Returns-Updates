@@ -1,0 +1,670 @@
+shader_type spatial;
+render_mode unshaded,cull_disabled;
+#include "res://scenes/coop/valley_palette.gdshaderinc"
+uniform sampler2D skin : filter_linear_mipmap_anisotropic,repeat_enable;
+uniform sampler2D joints : filter_nearest,repeat_disable;
+varying vec3 world_n;
+uniform sampler2D axe : filter_linear_mipmap,repeat_disable;
+uniform sampler2D detail_map : filter_linear_mipmap,repeat_disable;
+uniform bool high_detail;
+uniform vec3 hit_phases;
+uniform vec3 motion_profile;
+uniform int role_slot;
+uniform int house=-1;
+uniform bool worker=false;
+uniform int caster=0;
+uniform vec4 stroke=vec4(0.);
+varying vec3 weapon_local;
+uniform vec4 stance=vec4(1.,0.,1.,1.);
+uniform vec3 outfit=vec3(0.);
+varying vec3 world_p;
+varying float impact;
+varying float elevation;
+varying flat float body_opacity;
+uniform bool ground_falls=false;
+
+mat4 bone(int id,int frame){
+ int x=3*id;
+ return mat4(texelFetch(joints,ivec2(x,frame),0),texelFetch(joints,ivec2(x+1,frame),0),
+             texelFetch(joints,ivec2(x+2,frame),0),vec4(0.,0.,0.,1.));
+}
+// Resolve both frame pairs once per vertex, independent of joint count.
+mat4 sample_joint(int k,ivec2 frames,float blend){
+ mat4 first=bone(k,frames.x);
+ if(blend==0.)return first;
+ return first*(1.-blend)+bone(k,frames.y)*blend;
+}
+vec2 turn_pair(vec2 q,float angle){
+ float c=cos(angle),s=sin(angle);
+ return vec2(c*q.x-s*q.y,s*q.x+c*q.y);
+}
+void vertex(){
+ weapon_local=CUSTOM0.x==28. ? VERTEX : vec3(0.);
+ vec4 state=INSTANCE_CUSTOM;
+ bool loaded=worker && state.x>=4. && state.w>=0.;
+ bool timber=worker && UV.x< -20.;
+ float lift_load=smoothstep(4.,5.,state.x);
+ bool down=state.w<0.;
+ float response=-1.;
+ float tick=0.;
+ if(!down && state.z<0.){
+   response=floor(log2(-state.z)+.0001);
+   float packed_sample=round((-state.z*exp2(-response)-1.)*1024.);
+   tick=floor(packed_sample/32.)/31.;
+   state.z=mod(packed_sample,32.)/31.;
+ }
+ float code=max(0.,-1.-state.w);
+ float direction=down?floor(state.z*.5):0.;
+ float fall_time=direction>0.?mod(state.z,2.):mod(code,2.);
+ if(direction>0.) state.z=mod(code,2.);
+ float fade=down?1.-smoothstep(.0,.48,fall_time):1.;
+ float action=smoothstep(0.,1.,state.z);
+ float drive=0.;
+ float recoil=0.;
+ float bucket=down?floor(code*.5):floor((state.w+.25)*.5);
+ float hurt=down?0.:clamp(state.w-2.*bucket,0.,1.);
+ float brace=role_slot==0?bucket*fade/64.:0.;
+ float slip=role_slot==0?0.:(bucket>64.?64.-bucket:bucket)*fade/64.;
+ // Armor yields a few frames after contact, then springs back.
+ float pulse=4.*hurt*(1.-hurt);
+ float wind=0.;
+ float follow=0.;
+ float snap=0.;
+ float accent=0.;
+ float attack=state.x>=1.?0.:state.x*3.;
+ int combo=min(2,int(attack));
+ if(state.x<1.){
+   float h=hit_phases[combo];
+   float phase=fract(attack);
+   float lo=phase<h?0.:h;
+   float hi=phase<h?h:1.;
+   // Ease the windup but keep angular velocity through the release frame.
+   float u=(phase-lo)/(hi-lo);
+   float swing=phase<h?u*u:u*(2.-u);
+   bool before_hit=phase<h;
+   float eased=mix(u,swing,.35);
+   if(role_slot==6){
+     // Reach the windup earlier, let the blade pass through contact, then recover.
+     eased=before_hit?mix(u,1.-(1.-u)*(1.-u),.44):mix(u,swing,.28);
+     wind=before_hit?sin(3.141593*u):0.;
+     follow=before_hit?0.:smoothstep(0.,.21,u)*(1.-smoothstep(.21,.89,u));
+   }else if(role_slot==3){
+     // Hold the draw near full extension, then release the original bow/string track.
+     eased=before_hit?mix(u,1.-(1.-u)*(1.-u),.73):mix(u,swing,.54);
+     snap=before_hit?0.:smoothstep(0.,.105,u)*(1.-smoothstep(.105,.48,u));
+   }
+   // Accent vanishes at release and both clip boundaries.
+   accent=before_hit?-sin(3.141593*u):smoothstep(0.,.26,u)*(1.-smoothstep(.26,1.,u));
+   // Redistribute speed inside each half of a swing. Both ends and hit stay fixed.
+   // Keep the nock and string on the unmodified archery track.
+   if(role_slot!=3) eased+=stance.y*eased*(1.-eased)*(before_hit?1.:-.65);
+   // Time changes vanish at contact. Keep bow, string and arrow on one clock.
+   if(house>=0){
+     if(role_slot==6){eased=mix(u,eased,.21);}
+     else{eased+=stroke.w*eased*(1.-eased)*(before_hit?1.:-.65);}
+   }
+   attack=float(combo)+mix(lo,hi,eased);
+   drive=smoothstep(.35*h,h,phase)*(1.-smoothstep(h,h+.47*(1.-h),phase));
+   recoil=smoothstep(h,h+.22*(1.-h),phase)*(1.-smoothstep(h+.22*(1.-h),1.,phase));
+ }
+ float breath=state.x>=1.?sin(6.283185*state.x)*action:0.;
+ bool rest=state.y<=-2.;
+ if(rest){breath=sin(-6.283185*state.y)*(1.-action);}
+ float idle=rest?1.-action:(state.x>=1.?action:0.);
+ // Set the upper body before the lead foot completes its last half-step.
+ // Every weapon and its fingers must use exactly the same blend.
+ float weight=action;
+ if(!rest && action>0. && action<1.){
+   float torso=COLOR.a>.2?1.:smoothstep(.26,.86,VERTEX.y);
+   weight+=action*(1.-action)*mix(-.44,.52,torso);
+ }
+ float sword_arm=0.;
+ float shield_arm=0.;
+ float attack_f=fract(attack)*64.;
+ if(caster!=0){combo=0;attack_f=0.;}
+ float walk_f=fract(state.y)*24.;
+ ivec2 attack_pair=ivec2(combo*64)+ivec2(int(attack_f),(int(attack_f)+1)%64);
+ ivec2 walk_pair=ivec2(192)+ivec2(int(walk_f),(int(walk_f)+1)%24);
+ mat4 pose=mat4(0.);
+ for(int j=0;j<4;j++){
+  float w=CUSTOM1[j];
+  if(w>0.){
+   int k=int(round(CUSTOM0[j]));
+   // V4 left arm, forearm, hand and shield attachment. Keep the sword independent.
+   if(role_slot==0){
+     if(down || state.x<1.){
+       if(k==14) sword_arm+=.52*w;
+       if((k>=15 && k<=17)||k==28) sword_arm+=w;
+     }
+     if(k==9) shield_arm+=.52*w;
+     if((k>=10 && k<=12)||k==29) shield_arm+=w;
+   }
+   if(loaded){
+     mat4 carry=mat4(0.);
+     if(weight>0.)carry=bone(k,240)*weight;
+     if(weight<1.)carry+=sample_joint(k,walk_pair+ivec2(24),fract(walk_f))*(1.-weight);
+     if(k==28 || lift_load>=1.){
+       pose+=carry*w;
+       continue;
+     }
+     pose+=carry*(w*lift_load);
+     w*=1.-lift_load;
+   }
+   if(weight>0.) pose+=sample_joint(k,attack_pair,fract(attack_f))*(weight*w);
+   if(weight<1.){
+    if(rest){pose+=bone(k,0)*((1.-weight)*w);}
+    else{pose+=sample_joint(k,walk_pair,fract(walk_f))*((1.-weight)*w);}
+   }
+  }
+ }
+ 
+ vec3 p=(vec4(VERTEX,1.)*pose).xyz;
+ float upper=COLOR.a>.2?1.:smoothstep(.12,1.02,p.y);
+ float stride=6.283185*(state.y-.46);
+ float support=cos(stride)*(rest?0.:1.-action);
+ if(!rest && action>0. && action<1.){
+   // Compress the stance through the blend and arc the passing boot over the ground.
+   float transfer=4.*action*(1.-action);
+   float lift=max(0.,sign(VERTEX.x)*support);
+   p.y+=transfer*((1.-upper)*.047*lift-upper*.034);
+   p.z-=transfer*upper*.027;
+ }
+ // Translate the torso and attached gear together, keeping planted soles fixed.
+ p.x+=upper*motion_profile.x*support*stance.x;
+ p.y+=upper*(.014*breath-.018*support*support-.024*drive*action);
+ p.z+=upper*(.035*(rest?0.:1.-action)+action*(motion_profile.y*drive-motion_profile.z*recoil));
+ vec3 deformed=(vec4(NORMAL,0.)*pose).xyz;
+ // Weight transfer around the pelvis. Keep equipment rigid with the hands.
+ if(idle>0. || (state.x<1. && action>0.)){
+   float cycle=6.283185*(rest?-state.y:state.x);
+   float scan=idle>0.?idle*(1.-cos(cycle))*.5:0.;
+   float side=combo==1?-1.:(combo==2?1.:.22);
+   float beat=accent*action*stance.x;
+   float yaw=role_slot==3?.155*scan+.044*beat*side:
+             (role_slot==0?-.069*scan+.128*beat*side:.094*breath+.061*beat*side);
+   float bow=role_slot==6?.115*scan+.035*breath:
+             (role_slot==0?.041*scan+.062*beat:.023*breath);
+   float roll=role_slot==3?-.054*scan+.047*side*beat:
+              (role_slot==0?.032*breath:.057*scan-.041*beat*side);
+   if(house>=0 && role_slot==3){
+     yaw+=stroke.x*beat;
+     bow+=stroke.y*beat;
+     roll+=stroke.z*beat;
+   }
+   yaw*=upper;
+   bow*=upper;
+   roll*=upper;
+   p.y-=.86;
+   p.yz=turn_pair(p.yz,bow);
+   p.xy=turn_pair(p.xy,roll);
+   p.xz=turn_pair(p.xz,yaw);
+   p.y+=.86-upper*scan*(role_slot==6?.057:.012);
+   deformed.yz=turn_pair(deformed.yz,bow);
+   deformed.xy=turn_pair(deformed.xy,roll);
+   deformed.xz=turn_pair(deformed.xz,yaw);
+ }
+ if(caster!=0 && state.x<1. && !down){
+   float gather=action*sin(3.14159265*fract(attack));
+   float reach=action*drive;
+   float raise=(caster==2?.72:.51)*gather-(caster==2?.12:.65)*reach;
+   float lift=raise*sword_arm+shield_arm*(.31*gather+.36*reach);
+   vec2 pivot=vec2(1.37,.012);
+   p.yz=turn_pair(p.yz-pivot,-lift)+pivot;
+   deformed.yz=turn_pair(deformed.yz,-lift);
+   float open=(caster==2?.42:.23)*gather*(shield_arm-sword_arm);
+   p.xz=turn_pair(p.xz,open);
+   deformed.xz=turn_pair(deformed.xz,open);
+ }else if(role_slot==0 && state.x<1.){
+   // The sword follows through from the shoulder. Keep contact and recovery endpoints exact.
+   float sweep=sword_arm*action*accent;
+   float cut=sweep*(combo==1?-.158:(combo==2?.143:.038));
+   float drop=sweep*(combo==0?.134:.053);
+   cut+=stroke.x*sweep;
+   drop+=stroke.y*sweep;
+   float cant=stroke.z*sweep;
+   vec3 shoulder=vec3(-.235,1.36,.015);
+   vec3 blade=p-shoulder;
+   blade.xy=turn_pair(blade.xy,cant);
+   deformed.xy=turn_pair(deformed.xy,cant);
+   blade.xz=turn_pair(blade.xz,cut);
+   blade.yz=turn_pair(blade.yz,drop);
+   p=shoulder+blade;
+   deformed.xz=turn_pair(deformed.xz,cut);
+   deformed.yz=turn_pair(deformed.yz,drop);
+ }
+ if(role_slot==0 && (brace>0. || idle>0.)){
+   float guard=brace*(1.-.33*drive)+.23*idle*(1.-brace)*(.5-.5*cos(6.283185*(rest?-state.y:state.x)));
+   float lift=guard*shield_arm;
+   vec3 anchor=vec3(.235,1.37,.01);
+   vec3 q=p-anchor;
+   q.yz=turn_pair(q.yz,-.37*lift);
+   float parry=(.33-.19*pulse)*lift;
+   q.xz=turn_pair(q.xz,parry);
+   p=anchor+q;
+   deformed.yz=turn_pair(deformed.yz,-.37*lift);
+   deformed.xz=turn_pair(deformed.xz,parry);
+   p.z+=.076*lift-upper*.052*brace-.092*lift*pulse;
+   p.y-=.041*lift*pulse;
+   p.y-=upper*.04*brace;
+ }else if(role_slot==6 && house<0 && state.x<1.){
+   // Pivot the grip, both hands and upper body together above fixed legs.
+   float amount=upper*action;
+   float lean=amount*(combo==0?-.112*wind+.145*follow:.055*drive);
+   float twist=amount*(combo==0?.045*wind:(combo==1?1.:-1.)*(.152*wind-.181*follow));
+   p.y-=.82;
+   p.yz=turn_pair(p.yz,lean);
+   p.xz=turn_pair(p.xz,twist);
+   p.y+=.82-amount*(.044*wind+.047*follow);
+   p.z+=amount*(.057*follow-.049*wind);
+   deformed.yz=turn_pair(deformed.yz,lean);
+   deformed.xz=turn_pair(deformed.xz,twist);
+ }else if(role_slot==3 && snap>0.){
+   float settle=-.069*upper*action*snap;
+   p.yz=turn_pair(p.yz-vec2(1.05,0.),settle)+vec2(1.05,0.);
+   deformed.yz=turn_pair(deformed.yz,settle);
+ }
+ // Translate and roll the upper body, leaving the feet at the simulation position.
+ // Suppress evasive motion through release so the bow, arrow and hands stay aligned.
+ if(slip!=0. || hurt>0.){
+   float free_motion=upper*(1.-drive*action);
+   float dodge=slip*free_motion;
+   float recoil_hit=pulse*free_motion*(1.-.72*brace);
+   float side=slip==0.?(combo==1?-1.:1.):sign(slip);
+   float roll=dodge*(role_slot==3?.224:.106)+side*.081*recoil_hit;
+   float rock=-.092*recoil_hit-abs(dodge)*.042;
+   // Load the shield shoulder on impact; keep the bow clear of the face.
+   float load_hit=pulse*free_motion;
+   p.y-=load_hit*(role_slot==6?.055:(role_slot==0?.036:.012));
+   p.z-=load_hit*(role_slot==0?.06*brace:.014);
+   p.y-=.78;
+   p.xy=turn_pair(p.xy,roll);
+   p.yz=turn_pair(p.yz,rock);
+   p.y+=.78-abs(dodge)*(role_slot==3?.066:.091)-.036*recoil_hit;
+   p.x-=dodge*(role_slot==3?.105:.055);
+   p.z-=.072*recoil_hit+.051*abs(dodge);
+   deformed.xy=turn_pair(deformed.xy,roll);
+   deformed.yz=turn_pair(deformed.yz,rock);
+ }
+ if(response>=0.){
+   // Take the load through hips and shoulder, catch it on one foot, then reset.
+   bool caught=response>=8.;
+   bool heavy=caught?response>8.5:response>=4.;
+   float axis=caught?1.:mod(response,4.);
+   vec2 away=axis<.5?vec2(0.,1.):(axis<1.5?vec2(0.,-1.):vec2(axis<2.5?1.:-1.,0.));
+   float strike=smoothstep(0.,.20,tick)*(1.-smoothstep(.20,.72,tick));
+   float catch_step=smoothstep(.04,.40,tick)*(1.-smoothstep(.50,1.,tick));
+   float return_beat=smoothstep(.48,.72,tick)*(1.-smoothstep(.72,1.,tick));
+   float strength=(heavy?1.15:.77)*(role_slot==6?.78:(role_slot==3?1.1:1.));
+   float free=strength*(1.-action*drive);
+   float lean=(strike-.25*return_beat)*free*stance.w*(caught?.115:.218)*upper;
+   float roll=-away.x*lean;
+   float rock=away.y*lean;
+   p.y-=.86;
+   p.xy=turn_pair(p.xy,roll);
+   p.yz=turn_pair(p.yz,rock);
+   p.y+=.86;
+   deformed.xy=turn_pair(deformed.xy,roll);
+   deformed.yz=turn_pair(deformed.yz,rock);
+   float sink=(.061*strike+.059*catch_step)*free;
+   p.y-=upper*sink*stance.w;
+   p.xz+=away*upper*free*stance.z*(.09*strike+.10*catch_step)*(caught?.61:1.);
+   if(caught){
+     p.z-=.105*shield_arm*strike*free;
+     p.y+=.043*shield_arm*strike*free;
+   }
+   // The other sole stays planted. Do not slide a foot already in a walk cycle.
+   float foot_side=abs(away.x)>.5?away.x:(role_slot==3?1.:-1.);
+   float boot=(1.-upper)*smoothstep(.01,.12,foot_side*VERTEX.x)*action*free;
+   // Plant before the torso recovers. Ease the toe off the floor again on return.
+   float plant=mix(catch_step,smoothstep(0.,1.,catch_step),clamp(abs(stance.z-1.)*4.,0.,1.));
+   float lift=sin(3.141593*plant);
+   p.xz+=away*boot*plant*stance.z*(caught?.125:.265);
+   p.y+=boot*(.084*lift*stance.z-.025*plant*smoothstep(.08,.38,p.y));
+ }
+ if(down){
+   // Knees give first, hips follow, shoulder settles after contact.
+   float t=fall_time;
+   bool side_fall=direction>=3.;
+   bool backward=direction==2.;
+   float stride_loss=side_fall?.34:(backward?.29:.43);
+   float sink=smoothstep(.02,stride_loss,t)*(1.-smoothstep(.43,.88,t));
+   float tip=smoothstep(side_fall?.16:(backward?.12:.22),.86,t);
+   float settle=smoothstep(.80,.88,t)*(1.-smoothstep(.88,1.,t));
+   // Let both hands open away from the torso, taking their equipment with them.
+   if(role_slot==0){
+     float relax=-.98*shield_arm*smoothstep(.35,1.,t);
+     p.yz=turn_pair(p.yz-vec2(1.15,.44),relax)+vec2(1.15,.44);
+     deformed.yz=turn_pair(deformed.yz,relax);
+     float spread=smoothstep(.23,.94,t)*(side_fall?(.22*sword_arm-.17*shield_arm):(1.57*sword_arm-1.22*shield_arm));
+     float pivot=sword_arm>shield_arm?-.235:.235;
+     p.xz=turn_pair(p.xz-vec2(pivot,.01),spread)+vec2(pivot,.01);
+     deformed.xz=turn_pair(deformed.xz,spread);
+   }
+   if(role_slot==6){
+     float shoulder=(side_fall?.22:1.03)*upper*smoothstep(.12,.83,t);
+     p.xz=turn_pair(p.xz,shoulder);
+     deformed.xz=turn_pair(deformed.xz,shoulder);
+   }
+   float bend=(role_slot==6?1.12:(role_slot==0?.69:.85))*sink;
+   bend*=backward?.49:(side_fall?.68:1.);
+   float knee=COLOR.a>.2?1.:smoothstep(.28,.61,p.y);
+   float hip=COLOR.a>.2?1.:smoothstep(.66,1.04,p.y);
+   float spine=hip*(bend*1.35+(role_slot==6?-.10:-.12)*tip);
+   p.yz=turn_pair(p.yz-vec2(.88,0.),spine)+vec2(.88,0.);
+   p.yz=turn_pair(p.yz-vec2(.45,0.),-bend*knee)+vec2(.45,0.);
+   deformed.yz=turn_pair(deformed.yz,spine-bend*knee);
+   float flank=role_slot==3?-1.43*tip:(role_slot==6?.32:-.24)*tip;
+   float pitch=(role_slot==6?1.55:(role_slot==0?-1.51:-.49))*tip-.14*smoothstep(0.,.18,t)*(1.-tip);
+   if(direction>0.){
+     float onset=sin(3.141593*tip);
+     float bias=role_slot==0?-.19:(role_slot==6?.22:.13);
+     if(side_fall){
+       float sign_side=direction==3.?-1.:1.;
+       flank=sign_side*(1.55*tip+.10*onset);
+       pitch=bias*tip+.23*onset;
+     }else{
+       flank=bias*tip+(backward?-.1:.13)*onset;
+       pitch=(backward?-1.48:1.58)*tip+(backward?-.18:.08)*onset;
+     }
+   }
+   p.xy=turn_pair(p.xy,flank);
+   p.yz=turn_pair(p.yz,pitch);
+   deformed.xy=turn_pair(deformed.xy,flank);
+   deformed.yz=turn_pair(deformed.yz,pitch);
+   p.y+=tip*(role_slot==6?.31:.23)+.052*settle;
+   if(role_slot==6) p.y-=tip*(1.-knee)*max(0.,p.y-.20)*.56;
+   if(direction>0.){
+     float settle_y=role_slot==6?.235:(role_slot==3?.155:.195);
+     if(backward) settle_y-=role_slot==6?.10:.055;
+     p.y+=tip*(settle_y-(role_slot==6?.31:.23));
+     // Relax bent legs and lower the ankles without compressing the torso.
+     float legs=(1.-knee)*smoothstep(.58,.93,t);
+     p.y=mix(p.y,min(p.y,.115+.08*hip),legs*.88);
+   }
+   p.y=max(.008,p.y);
+ }
+ // At release the arena owns the flying projectile. Keep both bow limbs,
+ // string and draw hand visible during recovery, including interpolated frames.
+ if(role_slot==3 && CUSTOM0.x==117. && state.x<1. && fract(state.x*3.)>=hit_phases[combo]-.0006 && fract(attack)<.817){
+   p=vec3(0.);
+ }
+ // All worker heads follow the same handle. Collapse entire inactive
+ // triangles, including during idle, walk and the end of the work cycle.
+ if(timber){
+   if(loaded){
+      // Follow the lifted palm along a short arc from in front of the chest.
+      p+=vec3(-.245,-.35,.24)*(1.-lift_load);
+   }else p=vec3(0.);
+ }else if(loaded && CUSTOM0.x==28.){
+   p=vec3(0.);
+ }else if(worker && UV.x< -9.){
+   int tool=state.x<1.?combo:clamp(int(state.x)-1,0,2);
+   if(int(round(-10.-UV.x))!=tool)p=vec3(0.);
+ }
+ elevation=p.y;
+ body_opacity=-1.;
+ if(ground_falls){
+   body_opacity=smoothstep(0.,1.5,MODEL_MATRIX[3].y);
+   p.y+=(.012-MODEL_MATRIX[3].y)/max(.0001,length(MODEL_MATRIX[1].xyz));
+ }
+ VERTEX=p;
+ world_p=(MODEL_MATRIX*vec4(p,1.)).xyz;
+ NORMAL=dot(deformed,deformed)>.0000001?deformed:NORMAL;
+ world_n=normalize(mat3(MODEL_MATRIX)*NORMAL);
+ impact=hurt;
+}
+// A stamped plate in shoulder coordinates. Distances use mirrored halves.
+vec3 inlay(){
+ if(worker)return vec3(.90,.64,.29);
+ if(house==2 || house==7 || house==8)return vec3(.64,.86,.88);
+ if(house==5)return vec3(.85,.76,.80);
+ if(house==1 || house==6)return vec3(.9,.48,.23);
+ return vec3(.93,.73,.32);
+}
+float stamp(vec2 coord){
+ vec2 a=abs(coord);
+ float x=a.x;
+ float y=coord.y;
+ if(house==0){return min(abs(length(coord)-.48),min(x,a.y)+max(.42-length(coord),0.));}
+ if(house==1){return abs(x-.28-.36*y*y-.12*y);}
+ if(house==2){return min(x+.025,abs(x-.52+.76*y*y));}
+ if(house==3){return min(x,max(abs(y-.27)-.12,x-.63));}
+ if(house==4){return min(abs(x-.38-.38*y),abs(a.y-.36)+max(0.,x-.43));}
+ if(house==5){return min(abs(x-.45-.27*y),abs(y-.24+abs(x-.39)*1.3));}
+ if(house==6){return min(abs(x-.4+.38*y),abs(x-.24+.32*y*y));}
+ if(house==7){return min(x,abs(a.y-.52+x*.8));}
+ if(house==8){return min(x,min(abs(x-.5)+max(-y-.22,0.),abs(y+.43-.44*x)));}
+ return min(abs(x+a.y-.64),abs(length(coord)-.17));
+}
+void fragment(){
+ vec3 n=normalize(world_n);
+ vec3 sun=normalize(VALLEY_SUN);
+ vec3 eye=INV_VIEW_MATRIX[2].xyz;
+ vec3 tex;
+ float steel=0.;
+ vec3 dx=dFdx(world_p),dy=dFdy(world_p);
+ vec2 du=dFdx(UV),dv=dFdy(UV);
+ if(worker && UV.x< -20.){
+   vec3 q=weapon_local;
+   vec2 xy=q.xy-vec2(-.012*sin(q.z*4.),.015*sin(q.z*5.+1.));
+   float r=length(xy);
+   float theta=atan(xy.y,xy.x+.00001);
+   float phase=theta*19.+.8*sin(9.*q.z+theta*4.)+.41*sin(27.*q.z+theta*11.);
+   float ridge=sin(phase)+.42*sin(phase*3.+q.z*7.);
+   float fissure=smoothstep(.72,1.26,ridge);
+   float fibers=sin(theta*127.+3.*sin(4.*q.z+theta*6.));
+   float grain=sin(r*387.+1.7*sin(r*92.)+r*6.*sin(theta*4.));
+   float split=(1.-smoothstep(.0,.043,abs(sin(theta*3.+r*1.1))))*smoothstep(.044,.109,r);
+   float bark=.97+.18*ridge-.47*fissure+.064*fibers+.085*sin(q.z*29.+theta*6.);
+   float endgrain=.98+.11*grain-.48*split+.086*smoothstep(.061,.108,r);
+   tex=COLOR.rgb*(UV.x< -22.5 ? 1.+.058*grain : (UV.x< -21.5 ? endgrain : bark));
+ }else if(COLOR.a>.5){
+   tex=textureGrad(axe,UV,du,dv).rgb;
+   vec3 packed_map=textureGrad(detail_map,UV,du,dv).rgb;
+   steel=packed_map.b*.7;
+   if(high_detail){
+     float orient=sign(du.x*dv.y-du.y*dv.x);
+     vec3 tangent=(dx*dv.y-dy*du.y)*orient;
+     tangent-=dot(n,tangent)*n;
+     vec3 binormal=(dy*du.x-dx*dv.x)*orient;
+     if(dot(tangent,tangent)>1e-20){
+       vec3 t=normalize(tangent);
+       vec3 b=cross(n,t)*sign(dot(cross(n,t),binormal));
+       vec2 slope=(packed_map.xy*2.-1.)*.75;
+       n=normalize(n*sqrt(max(.08,1.-dot(slope,slope)))+slope.x*t+slope.y*b);
+     }
+   }
+ }else if(COLOR.a>.2){
+   tex=pow(max(COLOR.rgb,vec3(.001)),vec3(.454545));
+   steel=.38*smoothstep(.35,.76,tex.b);
+   if(high_detail && !worker && house>=0 && role_slot==6 && weapon_local.y>.26){
+     // Cut fine lines in the actual socket frame. The hammer's striking
+     // faces and the round maul need different projections from a blade.
+     vec3 p=weapon_local;
+     vec2 local=p.zy;
+     float height=1.0;
+     float span=.055;
+     if(house==3){
+       height=.872;
+       local.x=abs(p.z)>.17?p.x:p.z;
+       span=.105;
+     }else if(house==7 || house==9){
+       height=house==7?.998:.913;
+       span=house==7?.082:.095;
+       local.x=abs(p.x)>abs(p.z)?p.z:p.x;
+     }else if(house==4){
+       height=.83;
+       span=.063;
+     }else if(house==6){
+       local.x=abs(p.z)-.147;
+       height=.823;
+       span=.092;
+     }else if(house==2){
+       local.x-=.081;
+       span=.078;
+     }else if(house==8){
+       height=.834;
+       span=.047;
+     }else if(house==5){
+       height=.91;
+       span=.076;
+     }
+     vec2 medallion=vec2(local.x,local.y-height)/span;
+     float rad=length(medallion);
+     float cut=stamp(medallion);
+     float aa=max(.033,fwidth(rad));
+     float relief=(1.-smoothstep(.069,.069+aa,cut))*(1.-smoothstep(.68,.82,rad));
+     float ring=1.-smoothstep(.045,.045+aa,abs(rad-.84));
+     float band=abs(fract((p.y-height)*13.+.5)-.5);
+     float bands=(1.-smoothstep(.055,.055+max(.012,fwidth(p.y)*13.),band))*smoothstep(.39,.48,p.y)*(1.-smoothstep(.595,.69,p.y));
+     float plate=smoothstep(.57,.74,p.y);
+     tex*=1.-.45*(1.-smoothstep(.75,1.,rad));
+     float etch=max(max(relief,ring),bands);
+     tex=mix(tex,inlay(),etch*.93);
+     steel=max(steel,.55*max(etch,plate));
+   }
+   if(high_detail && outfit.r>0. && COLOR.a<.35){
+     // Distances in bind space keep the folds and studs on the animated mesh.
+     if(COLOR.a<.25){
+       float along=role_slot==0?UV.y:abs(UV.x);
+       float period=role_slot==0?13.:18.;
+       float width=max(.015,fwidth(along)*period);
+       float mark=abs(fract(period*along+.07*float(house))-.5);
+       float wrap=1.-smoothstep(.092,.092+width,mark);
+       float zone=role_slot==0?1.-smoothstep(.34,.48,along):smoothstep(.35,.47,along);
+       float bloodline=1.-smoothstep(.004,.004+max(fwidth(UV.x),.001),abs(UV.x));
+       if(role_slot==0){
+         tex*=1.-.33*bloodline*smoothstep(.22,.38,along);
+         steel=.58;
+       }
+       tex=mix(tex,inlay()+outfit*.11,wrap*zone*.92);
+     }else if(COLOR.a<.295){
+       float drop=clamp(UV.y,0.,1.3);
+       float across=UV.x/(.202+.139*drop);
+       float phase=10.6*across+.63*sin(4.1*drop+across*2.)+.9*across;
+       float gather=smoothstep(.0,.32,drop)*(1.-smoothstep(.85,1.12,abs(across)));
+       float crest=sin(phase);
+       tex*=1.+gather*(.155*crest-.062*cos(phase*2.)+.052*sin(phase*.5+drop));
+       float hem=abs(drop-1.078+.117*across*across);
+       float aa=max(fwidth(hem),.003);
+       float braid=1.-smoothstep(.004,.004+aa,abs(hem-.016));
+       tex=mix(tex,vec3(.69,.49,.25),braid*.84);
+       steel=.035;
+     }else{
+       vec2 plate=UV;
+       float rim=plate.x-.63+.14*plate.y*plate.y;
+       float aa=max(fwidth(rim),.014);
+       float trim=1.-smoothstep(.018,.018+aa,abs(rim));
+       float groove=1.-smoothstep(.022,.022+aa,abs(rim+.085));
+       vec2 pin=vec2((rim+.245)*.86,abs(plate.y)-.39);
+       float d=length(pin);
+       float head=1.-smoothstep(.059,.059+max(fwidth(d),.012),d);
+       tex*=1.-.38*groove-.35*(1.-smoothstep(.082,.124,d));
+       tex=mix(tex,vec3(.86,.64,.34)*(.93+pin.y*3.),head);
+       tex+=vec3(.28,.2,.11)*trim;
+       steel=max(steel,.51*max(head,trim));
+       vec2 badge=(plate-vec2(.274,.006))*vec2(4.35,1.52);
+       float engraving=stamp(badge);
+       float ink=(1.-smoothstep(.073,.073+max(.035,fwidth(engraving)),engraving))*(1.-smoothstep(.61,.79,length(badge)));
+       tex=mix(tex,inlay()+outfit*.13,ink*.86);
+       float border=abs(length(badge)-.81);
+       float bevel=1.-smoothstep(.026,.026+max(.035,fwidth(border)),border);
+       tex=mix(tex,inlay(),bevel*.62);
+       steel=max(steel,.57*max(ink,bevel));
+     }
+   }
+ }else if(COLOR.a>.17 && outfit.r>0.){
+   tex=pow(max(COLOR.rgb,vec3(.001)),vec3(.454545));
+   steel=.14;
+   if(high_detail){
+     // Bind-space edge piping and narrow facing at the collar and side panels.
+     vec2 panel=vec2(abs(UV.x),UV.y);
+     float border=abs(panel.y-.89-.20*(sqrt(panel.x*panel.x+.012)-.05));
+     float welt=abs(panel.x-.62-.12*panel.y);
+     float side=welt+.19*smoothstep(.90,1.08,panel.y);
+     float seam=min(border,side)-.012*pow(max(0.,1.-abs(border-side)/.048),2.);
+     float aa=max(fwidth(seam),.004);
+     float binding=1.-smoothstep(.028,.028+aa,seam);
+     float edge_line=1.-smoothstep(.005,.005+aa,abs(seam-.021));
+     float fade=smoothstep(.08,.22,panel.y)*(1.-smoothstep(1.09,1.24,panel.y));
+     // Soft compression folds fan out above the belt. Fade subpixel thread.
+     float pleat=panel.y*29.+panel.x*(4.2-5.*panel.y)+1.4*sin(panel.x*3.+panel.y*4.);
+     float thread=panel.y*39.+panel.x*9.;
+     float stitch=(1.-smoothstep(.15,.43,fwidth(thread)))*smoothstep(.18,.55,cos(thread*6.283));
+     tex*=1.+fade*(1.-binding)*(.076*sin(pleat)-.036*cos(pleat*2.));
+     edge_line*=.47+.72*stitch;
+     vec3 leather=vec3(.195,.109,.063)+outfit*.09;
+     tex=mix(tex,leather,fade*binding*.88);
+     tex+=vec3(.20,.15,.087)*fade*edge_line;
+     // Rolled collar with edging and the same house mark as the arm plate.
+     float neck=panel.y-.17*panel.x*panel.x;
+     float yoke=smoothstep(.81,.95,neck)*(1.-smoothstep(1.34,1.44,neck));
+     float cord=abs(abs(neck-1.10)-.082);
+     float trim=1.-smoothstep(.009,.009+max(.003,fwidth(cord)),cord);
+     float flax=cos(54.*neck+.62*sin(11.*panel.x));
+     tex*=1.+yoke*(.11*flax+.06*cos(28.*neck));
+     tex=mix(tex,inlay(),trim*yoke*.74);
+     vec2 seal=vec2(UV.x*4.8,(panel.y-1.035)*8.6);
+     float radius=length(seal);
+     float disk=1.-smoothstep(.88,.96,radius);
+     float relief=worker ? abs(max(abs(seal.x)*.89,abs(seal.y)*1.25)-.44) : stamp(seal);
+     float carving=1.-smoothstep(.062,.062+max(.04,fwidth(relief)),relief);
+     tex=mix(tex,mix(outfit*.61+vec3(.065),inlay(),max(carving,smoothstep(.74,.82,radius))),disk);
+     steel=max(steel,.52*max(trim*yoke,disk));
+   }
+ }else if(COLOR.a>.09){
+   tex=mix(vec3(.17,.115,.076),outfit,.54);
+   steel=.26;
+ }else{
+   tex=textureGrad(skin,UV,du*.68,dv*.68).rgb;
+   tex*=COLOR.rgb*vec3(1.065,1.12,1.09);
+   if(outfit.r>0.){
+     if(high_detail){
+       // Restore small donor features only where the face is resolved.
+       vec3 coarse=textureGrad(skin,UV,du*2.35,dv*2.35).rgb*COLOR.rgb*vec3(1.065,1.12,1.09);
+       float face=smoothstep(1.41,1.68,elevation);
+       tex+=clamp(tex-coarse,vec3(-.085),vec3(.085))*(.38+face*.50);
+     }
+     float l=dot(tex,vec3(.27,.58,.15));
+     float cloth=smoothstep(.03,.16,tex.g-max(tex.r,tex.b))*(1.-smoothstep(1.37,1.58,elevation));
+     tex=mix(tex,outfit*(.61+l*1.52),cloth*.74);
+     tex=max(vec3(.01),(tex-.31)*1.12+.295);
+     // Body alpha below .09 is baked seam coverage, never transparency.
+     vec3 backing=outfit*.57+vec3(.094,.068,.052);
+     float edge_mix=smoothstep(.003,.078,COLOR.a);
+     tex=mix(tex,backing*(.83+.24*l),edge_mix);
+   }
+   float chroma=max(tex.r,max(tex.g,tex.b))-min(tex.r,min(tex.g,tex.b));
+   steel=.64*(1.-smoothstep(.07,.24,chroma))*smoothstep(.17,.55,tex.b);
+ }
+ float key=max(dot(n,sun),0.);
+ float sky=clamp(n.y*.5+.5,0.,1.);
+ vec3 fill=mix(vec3(.46,.395,.32),vec3(.61,.69,.79),sky);
+ vec3 lit=tex*(fill+vec3(.78,.70,.54)*key);
+ float gloss=clamp(steel*1.5,0.,1.);
+ float spec=pow(max(0.,dot(n,normalize(sun+eye))),mix(10.,38.,gloss));
+ float bounce=max(0.,dot(n,normalize(vec3(.64,.42,-.75))));
+ lit+=tex*vec3(.14,.155,.20)*bounce;
+ lit=mix(vec3(dot(lit,vec3(.27,.58,.15))),lit,1.11);
+ float rim=1.-clamp(abs(dot(n,eye)),0.,1.);
+ float edge=rim*rim*rim;
+ lit+=spec*(.035+.45*gloss)+vec3(.24,.28,.33)*edge*(.35+.65*sky);
+ if(high_detail){
+    float bevel=clamp(length(fwidth(n)),0.,1.)*gloss;
+    lit+=vec3(.11,.12,.135)*bevel*(.36+.64*sky);
+    lit=(lit-.32)*1.055+.329;
+ }
+ lit*=1.+(high_detail?.039:.075)*smoothstep(.4,1.4,elevation);
+ lit*=.76+.24*smoothstep(0.,.42,elevation);
+ lit+=vec3(.24,.065,.028)*impact;
+ lit=max(vec3(0.),lit-.55*max(lit-.81,vec3(0.)));
+ ALBEDO=valley_output(valley_grade(lit,key,.44*(1.-smoothstep(.0,.48,elevation)),.009));
+ if(body_opacity>=0.){
+   // Screen-door fade preserves depth testing against living soldiers.
+   float threshold=fract(52.982*fract(dot(floor(FRAGCOORD.xy),vec2(.06711056,.00583715))));
+   if(body_opacity<=threshold) discard;
+   ALBEDO*=OUTPUT_IS_SRGB?vec3(.81,.74,.74):vec3(.628,.516,.516);
+ }
+}
+
+             
