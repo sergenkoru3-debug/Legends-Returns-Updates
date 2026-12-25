@@ -1,0 +1,43 @@
+shader_type spatial;
+render_mode unshaded, cull_disabled;
+#include "res://scenes/coop/valley_palette.gdshaderinc"
+#include "res://scenes/coop/coast_paint.gdshaderinc"
+// The plates arrive linear in the forward renderer. This shader mixes them
+// in display space, exactly like the untagged landscape atlas.
+vec3 display_ink(vec3 c) {
+    return OUTPUT_IS_SRGB ? c : mix(c*12.92, 1.055*pow(max(c, vec3(0.0)), vec3(1.0/2.4))-0.055, step(vec3(0.0031308), c));
+}
+varying vec3 site;
+varying vec4 tint;
+void vertex(){
+    site=VERTEX;
+    tint=COLOR;
+    if (tint.a<0.5) {
+        VERTEX.x += tint.a * 0.17 * sin(TIME*1.63+site.z*2.7+site.x);
+    }
+}
+void fragment(){
+    vec3 n=normalize(cross(dFdx(site),dFdy(site)));
+    float key=max(0.,dot(n.y<0.?-n:n,normalize(VALLEY_SUN)));
+    vec3 ink;
+    if(tint.a<.5){
+        ink=tint.rgb*(.70+.42*key);
+    }else{
+        // Project the painted strata from the sides, scree on level ledges.
+        vec3 w=pow(abs(n),vec3(3.));
+        w/=max(.001,w.x+w.y+w.z);
+        vec3 wall=tide_strata(0,vec2(site.z,-site.y*1.12)/1.9)*w.x+tide_strata(0,vec2(site.x,-site.y*1.12)/1.9+.37)*w.z;
+        vec3 ledge=tide_paint(4,site.xz/1.7);
+        vec3 stone=display_ink(wall+ledge*w.y);
+        float tone=dot(tint.rgb,vec3(.3,.6,.1));
+        ink=mix(stone,stone*tint.rgb/max(.08,tone),.40)*mix(1.,tone/.40,.45);
+        ink*=.80+.66*key;
+        // Damp and dark towards the tide line, sky light on the upper rim.
+        float wet=1.-smoothstep(-1.62,-.98,site.y);
+        ink*=mix(vec3(1.),vec3(.57,.67,.72),wet);
+        ink*=.86+.16*smoothstep(-.7,.02,site.y);
+    }
+    float foam=1.-smoothstep(.0,.125,abs(site.y+1.6-.046*sin(TIME*1.2+site.z*2.+site.x)));
+    ink=mix(ink,vec3(.59,.81,.78),foam*(.34+.36*tide_noise(site.xz*5.2+TIME*.23)));
+    ALBEDO=valley_output(ink);
+}

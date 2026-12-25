@@ -1,0 +1,73 @@
+shader_type spatial;
+render_mode unshaded,cull_disabled;
+#include "res://scenes/coop/valley_palette.gdshaderinc"
+uniform sampler2D bark:filter_linear_mipmap_anisotropic;
+uniform sampler2D canopy:filter_linear_mipmap_anisotropic;
+uniform vec3 tint=vec3(1.);
+// Native broadleaf crowns carry bough normals and baked depth in UV2.x.
+uniform bool boughs=false;
+varying float height;
+varying vec3 local;
+varying float fade;
+varying float shade;
+varying vec3 stand;
+varying vec3 bough_n;
+void vertex(){
+ local=VERTEX;
+ height=clamp(VERTEX.y,0.,1.);
+ float phase=INSTANCE_CUSTOM.r*6.283;
+ float breeze=sin(TIME*1.25+phase)+.35*sin(TIME*2.7+phase+VERTEX.y*6.);
+ // Every tree grows differently: height, girth and a lopsided crown.
+ float girth=fract(INSTANCE_CUSTOM.r*7.31);
+ float turn=atan(VERTEX.z,VERTEX.x);
+ float leafy=smoothstep(.14,.34,height);
+ VERTEX.xz*=mix(1.,.90+.26*girth+(boughs?.13:.06)*sin(turn*2.+INSTANCE_CUSTOM.r*43.)+(boughs?.08:.05)*sin(turn*3.+height*7.+INSTANCE_CUSTOM.b*31.),leafy);
+ VERTEX.y*=.90+.22*INSTANCE_CUSTOM.b;
+ VERTEX.x+=.05*(girth-.5)*height*height;
+ VERTEX.x+=breeze*.014*height*height;
+ VERTEX.z+=.006*sin(TIME*1.74+phase+VERTEX.x)*height;
+ fade=INSTANCE_CUSTOM.g;
+ shade=.86+INSTANCE_CUSTOM.b*.24;
+ bough_n=mat3(MODEL_MATRIX)*NORMAL;
+ // Neighbours share a tendency, single trees step out of line.
+ vec2 at=MODEL_MATRIX[3].xz;
+ stand=vec3(.5+.5*sin(at.x*.21+1.7*sin(at.y*.13))*cos(at.y*.17),girth,fract(INSTANCE_CUSTOM.r*23.7));
+}
+void fragment(){
+ bool leaf=UV2.x>.5;
+ vec4 c=leaf?texture(canopy,UV,-.28):texture(bark,UV);
+ vec3 sun=normalize(VALLEY_SUN);
+ vec3 green;
+ float key;
+ float value=dot(c.rgb,vec3(.3,.6,.1));
+ if(boughs){
+  vec3 n=normalize(bough_n);
+  key=max(0.,dot(n,sun));
+  vec3 young=vec3(.375,.455,.175);
+  vec3 deep=vec3(.205,.325,.150);
+  vec3 warm=vec3(.50,.415,.15);
+  vec3 hue=mix(deep,young,clamp(stand.x*.62+stand.z*.45,0.,1.));
+  hue=mix(hue,warm,smoothstep(.91,.99,stand.z)*.50);
+  hue=mix(hue,c.rgb*vec3(.56,.68,.54),.28);
+  float depth=clamp((UV2.x-1.)*2.,0.,1.)*mix(.66,1.,1.-UV.y);
+  green=hue*(.42+1.02*value)*shade*(mix(.34,.70,depth)+mix(.30,.72,depth)*smoothstep(-.15,1.,dot(n,sun)));
+  // Sunlit leaf tips let light through on the bright side only.
+  green+=vec3(.070,.064,.014)*key*key*depth*(1.-UV.y);
+ }else{
+  vec3 d=mat3(MODEL_MATRIX)*vec3(local.x,.07+height*.08,local.z);
+  key=max(0.,dot(normalize(d),sun));
+  float sky=smoothstep(.10,.96,height);
+  float outer=smoothstep(.22,.95,length(local.xz)/(.30*(1.-height)+.035));
+  vec3 hue=mix(vec3(.195,.335,.215),vec3(.335,.425,.205),clamp(stand.x*.55+stand.y*.5,0.,1.));
+  hue=mix(hue,c.rgb*tint*.74,.34);
+  float depth=mix(.50,1.,outer)*mix(.70,1.,1.-UV.y);
+  green=hue*(.46+1.15*value)*shade*depth*(.40+.30*sky+.78*key);
+  green+=vec3(.070,.066,.020)*key*sky*outer*(1.-UV.y);
+ }
+ vec3 trunk=c.rgb*vec3(.98,.93,.85)*(.50+.46*key)*mix(.72,1.,smoothstep(.0,.12,height));
+ if(leaf && c.a<mix(.21,.41,smoothstep(0.,.045,fwidth(UV.x))))discard;
+ if(fade<.995 && fract(52.982*fract(dot(FRAGCOORD.xy,vec2(.06711056,.00583715))))>fade)discard;
+ // The leaf and bark grades are authored in display space.
+ vec3 paint=max(leaf?green:trunk,vec3(0.));
+ ALBEDO=valley_output(valley_grade(paint,key,.65*(1.-smoothstep(.0,.29,height)),.024));
+}

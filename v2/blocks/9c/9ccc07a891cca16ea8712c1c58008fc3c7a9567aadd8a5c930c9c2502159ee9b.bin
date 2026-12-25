@@ -1,0 +1,49 @@
+shader_type spatial;
+render_mode unshaded, cull_disabled, depth_draw_never, shadows_disabled;
+varying vec2 ground;
+varying vec2 local_pos;
+varying vec4 steps;
+varying float radius;
+varying vec4 marker;
+void vertex(){
+    // Plane coordinates are expressed in the same units as the animated body.
+    // Share the body transform. The contact plane is 0.006 world units lower.
+    float span=max(.0001,length(MODEL_MATRIX[0].xyz));
+    float size_code=INSTANCE_CUSTOM.x;
+    radius=sign(size_code)*max(17.5,abs(size_code)*.29)*INSTANCE_CUSTOM.w/span;
+    VERTEX.y-=.006/span;
+    marker=COLOR;
+    if(!OUTPUT_IS_SRGB)marker.rgb=pow(marker.rgb,vec3(2.2));
+    local_pos=VERTEX.xz;
+    ground=(mat3(MODEL_MATRIX)*VERTEX).xz/span;
+    float walk=1.-smoothstep(0.,1.,INSTANCE_CUSTOM.z);
+    if(INSTANCE_CUSTOM.y<=-2.) walk=0.;
+    float phase=fract(INSTANCE_CUSTOM.y);
+    vec2 stride=fract(vec2(phase,phase+.5)-.20);
+    vec2 sole=mix(vec2(.07,-.12),.46-1.68*stride,walk);
+    vec2 pressure=mix(vec2(.88),smoothstep(vec2(.0),vec2(.09),stride)*(1.-smoothstep(vec2(.53),vec2(.66),stride)),walk);
+    steps=vec4(sole,pressure);
+}
+float soft(vec2 q){
+    float f=max(0.,1.-dot(q,q));
+    return f*f;
+}
+void fragment(){
+    vec2 along=vec2(.75,-.66144);
+    vec2 q=vec2(dot(ground,along),dot(ground,vec2(-along.y,along.x)));
+    float cast=.09*soft((q-vec2(.50,0.))/vec2(1.02,.52));
+    float core=.34*soft(local_pos/vec2(.56,.59));
+    float left=steps.z*soft((local_pos-vec2(.135,steps.x))/vec2(.18,.28));
+    float right=steps.w*soft((local_pos-vec2(-.135,steps.y))/vec2(.18,.28));
+    float shade=min(.71,cast+core+.32*(left+right));
+    // The marker is depth-tested with the feet, never composited over other soldiers.
+    float d=length(ground);
+    float aa=max(.003,fwidth(d)*.7);
+    float band=1.-smoothstep(.021-aa,.021+aa,abs(d-abs(radius)));
+    float facing=dot(ground,normalize(INV_VIEW_MATRIX[2].xz))/max(.001,d);
+    float ink=marker.a*band*(radius<0.?1.:smoothstep(.69,.78,facing));
+    float opacity=ink+shade*(1.-ink);
+    vec3 tint=marker.rgb;
+    ALBEDO=mix(vec3(.025,.014,.006),tint,ink/max(.0001,opacity));
+    ALPHA=opacity;
+}
