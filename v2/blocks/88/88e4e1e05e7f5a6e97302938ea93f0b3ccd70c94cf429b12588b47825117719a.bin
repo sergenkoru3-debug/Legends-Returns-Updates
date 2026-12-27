@@ -1,0 +1,33 @@
+#include "res://scenes/coop/daytime.gdshaderinc"
+// Light of spells and fires, written every frame by native/shine.hpp.
+global uniform sampler2D lr_shine_map : filter_linear, repeat_disable;
+global uniform vec4 lr_shine_area;
+// at: world position, n: surface normal, view: towards the camera,
+// gloss: 0 cloth to 1 polished steel. Returns light to add in display space.
+vec3 lr_shine(vec3 at,vec3 n,vec3 view,vec3 paint,float gloss){
+    if(lr_shine_area.w<.5)return vec3(0.);
+    vec2 uv=(at.xz-lr_shine_area.xy)*lr_shine_area.z;
+    if(uv.x<=0. || uv.y<=0. || uv.x>=1. || uv.y>=1.)return vec3(0.);
+    vec3 c=textureLod(lr_shine_map,uv,0.).rgb;
+    float sum=dot(c,vec3(1.));
+    if(sum<.012)return vec3(0.);
+    // The map rises towards a light. Its slope tells where the light stands.
+    float e=.014;
+    vec2 slope=vec2(dot(textureLod(lr_shine_map,uv+vec2(e,0.),0.).rgb,vec3(1.))-sum,
+                    dot(textureLod(lr_shine_map,uv+vec2(0.,e),0.).rgb,vec3(1.))-sum)/(sum+.03);
+    vec3 dir=normalize(vec3(slope.x*4.,.34,slope.y*4.));
+    float wrap=clamp(dot(n,dir)*.72+.28,0.,1.);
+    float low=1./(1.+.42*max(0.,at.y)*max(0.,at.y));
+    float spec=pow(max(0.,dot(n,normalize(dir+view))),mix(7.,30.,gloss))*(.16+.95*gloss);
+    float edge=1.-clamp(abs(dot(n,view)),0.,1.);
+    // In the dark the same torch counts for more.
+    return c*low*lr_day_air.y*((paint*1.9+.05)*wrap+spec+edge*edge*edge*.55*(.3+.7*wrap));
+}
+// Pool of light on level ground, only once daylight fades.
+vec3 lr_pool(vec2 at,vec3 paint){
+    float dusk=clamp((lr_day_air.y-1.)*.85,0.,1.);
+    if(lr_shine_area.w<.5 || dusk<.02)return vec3(0.);
+    vec2 uv=(at-lr_shine_area.xy)*lr_shine_area.z;
+    if(uv.x<=0. || uv.y<=0. || uv.x>=1. || uv.y>=1.)return vec3(0.);
+    return textureLod(lr_shine_map,uv,0.).rgb*(paint*1.55+.035)*dusk;
+}

@@ -1,0 +1,186 @@
+shader_type spatial;
+render_mode unshaded,cull_disabled,depth_draw_never;
+#include "res://scenes/coop/valley_light.gdshaderinc"
+#include "res://scenes/coop/valley_palette.gdshaderinc"
+#include "res://scenes/coop/coast_paint.gdshaderinc"
+#include "res://scenes/coop/soil.gdshaderinc"
+#include "res://scenes/coop/shine.gdshaderinc"
+#include "res://scenes/coop/blight.gdshaderinc"
+uniform sampler2D surfaces : source_color, filter_linear_mipmap;
+uniform int surface;
+uniform float span;
+uniform float opacity;
+uniform bool moonbreak;
+uniform float camera_scale = 1.;
+varying vec2 world;
+varying vec2 plot;
+void vertex(){
+    sky_detail=light_detail(vec2(camera_scale,0.));
+    world=UV2;
+    plot=(MODEL_MATRIX*vec4(VERTEX,1.)).xz;
+}
+vec3 tile(int index, vec2 coordinates) {
+    vec2 cell = vec2(float(index % 3), float(index / 3));
+    vec2 uv = abs(fract(coordinates * 0.5) * 2.0 - 1.0);
+    // Use the unmirrored derivatives at seams. Cap the footprint to one 32 px
+    // texel at overview zoom, leaving a gutter inside each 384 px panel.
+    vec2 grid = vec2(3.0, 2.0);
+    vec2 dx = dFdx(coordinates);
+    vec2 dy = dFdy(coordinates);
+    float footprint = max(length(dx), length(dy));
+    float limit = 32.0 / 384.0;
+    float scale = limit / max(limit, footprint);
+    float inset = clamp(footprint, 0.018, limit);
+    vec2 atlas_uv = (cell + clamp(uv, vec2(inset), vec2(1.0 - inset))) / grid;
+    return textureGrad(surfaces, atlas_uv, dx * scale / grid, dy * scale / grid).rgb;
+}
+
+float mist_hash(vec2 seed) {
+    return fract(sin(dot(seed, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+float mist_noise(vec2 coordinate) {
+    vec2 cell = floor(coordinate);
+    vec2 f = smoothstep(vec2(0.0), vec2(1.0), fract(coordinate));
+    return mix(mix(mist_hash(cell), mist_hash(cell + vec2(1.0, 0.0)), f.x),
+        mix(mist_hash(cell + vec2(0.0, 1.0)), mist_hash(cell + vec2(1.0)), f.x), f.y);
+}
+
+// Paint continuous pavers without folding a stone in half at atlas seams.
+vec3 old_pavers(vec2 point) {
+    vec2 slant = mat2(vec2(0.97,0.243),vec2(-0.243,0.97))*point;
+    return mix(tide_strata(2,slant/262.0 + vec2(0.12,0.37)),vec3(0.51,0.47,0.39),0.17);
+}
+
+void fragment() {
+    vec2 p = world / span;
+    // Only the base materials use this sample. Roads, water and cliffs
+    // with bespoke blends fetch their own atlas regions below.
+    vec3 paint = vec3(0.0);
+    if (surface < 5) {
+        paint = tile(surface, p);
+    }
+    float broad = sky_detail > 0.0 ? valley_exposure(world) : 0.0;
+    float alpha = opacity;
+    if (surface == 2) {
+        float edge = min(UV.y, 1.0 - UV.y);
+        float verge = mist_noise(world / 96.0) * 0.65 + mist_noise(world / 33.0) * 0.35;
+        alpha *= smoothstep(0.012, 0.35, edge + (verge - 0.5) * 0.28);
+        vec3 dirt = mix(tide_paint(3,world/196.0)*vec3(0.58,0.72,0.92),paint,0.30);
+        vec3 grass = tide_paint(5,world/178.0) * vec3(0.86, 0.95, 0.85);
+        dirt = mix(vec3(dot(dirt, vec3(0.3,0.6,0.1))), dirt, 0.62);
+        paint = mix(dirt,grass,(1.0-smoothstep(0.085,0.36,edge)) * (0.34+0.60*verge));
+    }
+    else if (surface == 6) {
+        float edge = min(UV.y, 1.0 - UV.y);
+        float wear = mist_noise(world / 172.0);
+        float grit = mist_noise(world / 47.0);
+        float rough = wear * 0.67 + grit * 0.33;
+        alpha *= smoothstep(-0.005, 0.26, edge + (rough - 0.5) * 0.28);
+        vec3 stones = mix(old_pavers(world),vec3(0.49,0.44,0.35),0.15);
+        vec3 earth = mix(tide_paint(3,world/196.0)*vec3(0.72,0.80,0.96),tide_paint(4,world/207.0),0.42);
+        float shoulder = 1.0 - smoothstep(0.09, 0.40, edge);
+        float ruts = 1.0 - smoothstep(0.021, 0.128, abs(edge-0.31 + (grit-0.5)*0.07));
+        earth = mix(vec3(dot(earth, vec3(0.3,0.6,0.1))), earth, 0.62);
+        float broken = shoulder * (0.38 + rough * 0.39) + ruts * smoothstep(0.37,0.83,wear) * 0.57;
+        paint = mix(stones, earth, clamp(broken,0.0,0.78));
+        paint *= 0.90 + 0.15 * wear;
+    }
+    else if (surface == 10) {
+        float compass = atan(world.y, world.x);
+        float radius = length(world) / span;
+        float grit = mist_noise(world / 48.0);
+        float weather = mist_noise(world / 236.0) * 0.72 + grit * 0.28;
+        float spokes = pow(max(0.0, cos(compass * 8.0)), 4.0);
+        float broken_edge = radius + (weather - 0.5) * 0.12 - spokes * 0.072;
+        alpha *= 1.0-smoothstep(0.39,0.57,broken_edge);
+        vec3 old_stone = old_pavers(world);
+        vec3 soil = mix(tide_paint(3,world/196.0),tile(0,world/207.0),0.38);
+        float moss = smoothstep(0.43,0.82,weather)*smoothstep(0.21,0.54,radius);
+        paint = mix(old_stone,soil,moss*0.73);
+        float carving = 1.0 - smoothstep(0.004,0.017,abs(radius - 0.32 + (grit-0.5)*0.012));
+        float carving_wear = smoothstep(0.29,0.57,weather + 0.08*cos(compass*24.0));
+        paint = mix(paint,paint*vec3(0.64,0.69,0.58),carving*carving_wear*0.73);
+        // Faint spill from the original portal rather than extra lights on every lamp.
+        vec2 shift = world / span - vec2(0.025,0.11);
+        float spill = 1.0-smoothstep(0.023,0.265,length(shift*vec2(1.17,0.85))+(grit-0.5)*0.059);
+        paint += vec3(0.034,0.071,0.021)*spill*(0.87+0.13*sin(TIME*1.6));
+    }
+    else if (surface == 12) {
+        float bank = min(UV.x,1.0-UV.x);
+        float edge = min(UV.y,1.0-UV.y);
+        float wear = mist_noise(world / 54.0);
+        vec3 paving = old_pavers(world);
+        float tracks = 1.0 - smoothstep(0.015,0.087,abs(edge-0.31));
+        paving *= 0.94 + 0.11 * wear + tracks * 0.08;
+        float dust = 1.0 - smoothstep(0.0,0.115,bank + 0.022*(wear-0.5));
+        paint = mix(paving,tide_paint(4,world/207.0),dust*0.49);
+        paint *= 0.62 + 0.38*smoothstep(0.05,0.21,edge);
+    }
+    else if (surface == 11) {
+        // Inlaid masonry keeps the light baked into its corner colours.
+        vec3 grit = mix(tile(3,p*1.8),tide_strata(1,world/236.0),0.52);
+        float pits = mist_noise(world/7.6) * 0.48 + mist_noise(world/24.5) * 0.52;
+        float age = smoothstep(0.44,0.87,mist_noise(world/135.0) * 0.72 + pits * 0.28);
+        float masonry = clamp(dot(COLOR.rgb,vec3(0.23,0.66,0.11)),0.0,1.0);
+        paint = COLOR.rgb * (0.58 + 0.94 * grit + 0.13 * (pits-0.5));
+        paint = mix(paint,paint*vec3(0.65,0.77,0.62),age*smoothstep(0.28,0.64,masonry)*0.46);
+        alpha *= COLOR.a;
+    }
+    else if (surface == 13) {
+        // Bridge and land use the same stone at the same brush scale.
+        float edge = min(UV.y,1.0-UV.y);
+        float wear = mist_noise(world / 116.0)*0.65+mist_noise(world / 34.0)*0.35;
+        float worn_edge = edge + (wear-0.5)*0.27;
+        float blend = smoothstep(0.11,0.94,UV.x + (wear-0.5)*0.24);
+        alpha *= smoothstep(-0.02,0.27,worn_edge) * (1.0-smoothstep(0.63,0.99,UV.x+(wear-0.5)*0.21));
+        vec3 pavers = old_pavers(world);
+        vec3 gravel = mix(tide_paint(3,world/196.0)*vec3(0.72,0.80,0.96),tide_paint(4,world/207.0),0.42);
+        float moss = (1.0-smoothstep(0.04,0.29,worn_edge))*smoothstep(0.16,0.77,wear);
+        paint = mix(mix(pavers,gravel,blend*0.7),tide_paint(5,world/178.0)*vec3(0.83,0.92,0.76),moss*0.67);
+    }
+    else if (surface == 15) {
+        float shoulder = min(UV.y,1.0-UV.y);
+        float grit = mist_noise(world/65.0);
+        float tracks = 1.0-smoothstep(0.035,0.17,abs(shoulder-0.31+(grit-0.5)*0.075));
+        float earth = smoothstep(0.0,0.63,UV.x)*0.66 + tracks*0.26;
+        vec3 dust = mix(tide_paint(3,world/196.0),vec3(0.51,0.39,0.25),0.38);
+        paint = mix(old_pavers(world),dust,clamp(earth+0.12*grit,0.0,1.0));
+        alpha *= smoothstep(-0.02,0.23,shoulder+(grit-0.5)*0.23);
+    }
+    else if (surface == 14) {
+        float edge = length((UV - vec2(0.5)) * 2.0);
+        float floor_grit = mist_noise(world / 70.0) * 0.65 + mist_noise(world / 26.0) * 0.35;
+        float scatter = smoothstep(0.33,0.74,floor_grit);
+        alpha *= (1.0-smoothstep(0.28,0.96,edge+(floor_grit-0.47)*0.41))*(0.24+scatter*0.52);
+        vec3 leaves = mix(tile(1,p),tide_paint(5,world/178.0),0.22+scatter*0.21);
+        paint = mix(leaves,vec3(0.30,0.31,0.18),0.25);
+    }
+    float burnt=blight_cover(plot);
+    if(burnt>.004 && alpha>.004){
+        // Pavers stay readable as a way, blackened and split by the same seams.
+        float grain=dot(sqrt(max(paint,vec3(0.))),vec3(.3,.6,.1));
+        vec3 charred=blight_ink(plot,burnt,grain*.75,1.-smoothstep(1.4,4.2,max(length(dFdx(world)),length(dFdy(world)))));
+        charred=mix(charred,vec3(.44,.40,.41)*(.45+1.5*grain),.42)*1.30;
+        paint=mix(paint,charred*charred,smoothstep(0.,.42,burnt));
+    }
+    if(moonbreak){
+        float luma=dot(paint,vec3(.24,.64,.12));
+        paint=mix(paint,vec3(luma),.14)*vec3(.72,.95,1.32);
+    }
+    ALBEDO=paint*vec3(1.04,1.025,1.)*moving_sky(world,broad,TIME,sky_detail);
+    vec3 road_tone=valley_grade(sqrt(max(ALBEDO,vec3(.0))),.46,.08,.012);
+    // Hour and lamps belong on the ink as it is shown. GL shows the square.
+    vec3 seen=OUTPUT_IS_SRGB?road_tone*road_tone:road_tone;
+    seen=lr_wet_ground(seen,plot,.55);
+    seen=max(lr_day(seen,INV_VIEW_MATRIX[3].y,0.)+lr_pool(plot,seen),vec3(0.));
+    ALBEDO=OUTPUT_IS_SRGB?seen:seen*seen;
+    // A settlement stands on its people's own ground. The old road runs out softly there.
+    if(surface==2 || surface==6 || surface==14 || surface==15){
+        vec4 realm=lr_soil(plot);
+        float near=max(max(realm.x,realm.y),max(realm.z,realm.w));
+        alpha*=1.-smoothstep(.34,.80,near+(lr_soil_swell(world/60.)-.5)*.16*smoothstep(.05,.3,near));
+    }
+    ALPHA=alpha;
+}
+          

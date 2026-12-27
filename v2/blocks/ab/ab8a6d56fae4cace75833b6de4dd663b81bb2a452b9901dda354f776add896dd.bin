@@ -1,0 +1,74 @@
+shader_type spatial;
+render_mode unshaded, cull_disabled, depth_draw_never, shadows_disabled, fog_disabled;
+varying flat float metal;
+varying flat float opacity;
+varying flat float index;
+varying flat float t;
+
+float hash(float n) {return fract(sin(n*37.31+1.6)*4375.13);}
+
+#include "res://scenes/coop/relief.gdshaderinc"
+void vertex(){
+    // One instance per event, fourteen camera-facing ribbons on world-space trajectories.
+    vec4 ev=INSTANCE_CUSTOM;
+    index=UV2.x;
+    metal=ev.z;
+    float seed=index+ev.y*97.;
+    float r=hash(seed),s=hash(seed+33.);
+    t=clamp(ev.x*(1.+.32*s),0.,1.);
+    float spread=index*2.39996+r*.69+ev.y*6.28;
+    vec3 out_dir=vec3(cos(spread),0.,sin(spread));
+    vec3 center=MODEL_MATRIX[3].xyz;
+    vec2 quad=2.*UV-1.;
+    vec2 offset;
+    if(metal>.5){
+        vec3 velocity=out_dir*(.17+.62*r*r)+vec3(0.,.13+.54*s,0.);
+        velocity+=MODEL_MATRIX[2].xyz*(.16+.22*s);
+        vec3 delta=t*velocity-vec3(0.,.44*t*t,0.);
+        vec2 axis=(mat3(VIEW_MATRIX)*(velocity-vec3(0.,.88*t,0.))).xy;
+        axis/=max(length(axis),.0001);
+        vec2 perp=vec2(-axis.y,axis.x);
+        offset=(axis*quad.x*(.036+.092*r)+perp*quad.y*(.0085+.0055*s))*(1.-.66*t);
+        if(index<.5){
+            delta=vec3(0.);
+            offset=quad*.135;
+        }
+        center+=delta*ev.w;
+        opacity=(1.-smoothstep(.24,1.,t))*smoothstep(.01,.08,center.y);
+    }else{
+        float travel=1.-(1.-t)*(1.-t);
+        center+=ev.w*(out_dir*(.025+travel*(.115+.24*r))+vec3(0.,.014+t*(.07+.08*s),0.));
+        offset=quad*vec2(.186,.107)*(.31+travel)*(.8+.41*s);
+        opacity=.41*smoothstep(0.,.11,t)*(1.-smoothstep(.15,1.,t));
+    }
+    center.y+=lr_rise(MODEL_MATRIX[3].xz);
+    vec4 eye=VIEW_MATRIX*vec4(center,1.);
+    eye.xy+=offset*ev.w;
+    POSITION=PROJECTION_MATRIX*eye;
+}
+
+void fragment(){
+    vec2 q=UV*2.-1.;
+    float d=dot(q,q);
+    vec3 color;
+    float alpha;
+    if(metal>.5){
+        // White steel cools through yellow to red. The head stays brightest.
+        color=mix(vec3(1.18,1.05,.80),vec3(1.05,.66,.17),smoothstep(.0,.34,t));
+        color=mix(color,vec3(.95,.22,.03),smoothstep(.34,.92,t));
+        float taper=.25+.75*UV.x;
+        alpha=(1.-smoothstep(.10,1.,abs(q.y)/taper))*smoothstep(-1.,.55,q.x)*(1.-smoothstep(.72,1.,q.x));
+        if(index<.5){
+            alpha=.55*pow(max(0.,1.-d*1.9),3.)*(1.-smoothstep(.03,.36,t));
+            float glint=max(0.,1.-abs(q.y+q.x*.26)*13.)*max(0.,1.-abs(q.x))+.7*max(0.,1.-abs(q.x-q.y*.31)*15.)*max(0.,1.-abs(q.y)*1.5);
+            alpha=max(alpha,.60*glint*(1.-smoothstep(.0,.30,t)));
+            color=vec3(1.02,.84,.56);
+        }
+    }else{
+        color=mix(vec3(.43,.323,.209),vec3(.865,.756,.593),UV.y);
+        float irregular=.115*sin(11.*q.x+index+t*2.)*sin(9.*q.y-index-t);
+        alpha=1.-smoothstep(.02,1.,d+irregular);
+    }
+    ALBEDO=OUTPUT_IS_SRGB?color:pow(color,vec3(2.2));
+    ALPHA=alpha*opacity;
+}
