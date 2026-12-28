@@ -1,0 +1,52 @@
+shader_type spatial;
+render_mode cull_back;
+// The atlas: ten realms on real relief. Colour, slopes and waters come from tools/menu/welt.cpp.
+#include "air.gdshaderinc"
+uniform sampler2D paint:source_color,filter_linear_mipmap_anisotropic,repeat_disable;
+uniform sampler2D relief:filter_linear_mipmap_anisotropic,repeat_disable;
+uniform sampler2D marks_:filter_linear_mipmap,repeat_disable; // running water, lava, borders
+uniform sampler2DArray stuff:repeat_enable,filter_linear_mipmap_anisotropic;
+uniform vec4 chosen=vec4(0.); // centre xz, radius, strength
+varying vec3 wp;
+void vertex(){wp=VERTEX;}
+void fragment(){
+	vec3 r=texture(relief,UV).rgb,m=texture(marks_,UV).rgb;
+	vec3 n;n.xz=(r.xy*2.-1.)*1.05;n.y=sqrt(max(.05,1.-dot(n.xz,n.xz)));n=normalize(n);
+	vec3 c=texture(paint,UV).rgb;
+	vec3 k=pow(abs(n),vec3(3.));k/=k.x+k.y+k.z;
+	vec4 a=texture(stuff,vec3(wp.zy*vec2(.42,-.42),5.))*k.x+texture(stuff,vec3(wp.xz*.42,5.))*k.y+texture(stuff,vec3(wp.xy*vec2(.42,-.42),5.))*k.z;
+	float steep=1.-smoothstep(.62,.88,n.y),fine=st_noise(wp.xz*9.)*.5+st_noise(wp.xz*23.)*.5;
+	c*=mix(.80+.40*fine,.45+1.15*a.a,steep*.8);
+	vec2 s=(a.xy*2.-1.)*mix(.18,.75,steep);
+	n=normalize(n+vec3(s.x,0.,s.y));
+	float rough=.90,spec=.3;
+	vec3 fire=vec3(0.);
+	// rivers glitter, foam where they fall
+	float river=smoothstep(.22,.62,m.r);
+	if(river>.001){
+		float w=st_noise(wp.xz*2.6+vec2(TIME*.12,-TIME*.2))*.7+st_noise(wp.xz*6.5-vec2(TIME*.22,TIME*.12))*.3;
+		float shoal=smoothstep(.30,.95,m.r);
+		c=mix(c,mix(vec3(.105,.235,.225),mix(vec3(.022,.105,.150),vec3(.040,.150,.195),w),shoal),river);
+		n=normalize(mix(n,vec3((w-.5)*.10,1.,(w-.5)*.07),river*.95));
+		rough=mix(rough,.12,river);spec=mix(spec,.7,river);
+	}
+	float hot=smoothstep(.25,.75,m.g+(fine-.5)*.3);
+	if(hot>.001){
+		float w=st_noise(wp.xz*6.+vec2(TIME*.06,TIME*.09));
+		c=mix(c,vec3(.02),hot*.8);
+		fire=mix(vec3(.75,.07,.004),vec3(1.6,.62,.10),smoothstep(.35,.75,w))*hot*1.5;
+	}
+	// the border: a thin line of old gold, only on land
+	float line=smoothstep(.80,.90,m.b)*(.5+.5*smoothstep(.2,.5,abs(fract((wp.x+wp.z)*.9)-.5)));
+	c=mix(c,vec3(.55,.40,.17),line*.42);
+	float ring=exp(-pow((distance(wp.xz,chosen.xy)-chosen.z)*3.,2.));
+	fire+=vec3(1.,.62,.22)*chosen.w*(ring*.7+.06*smoothstep(chosen.z,.0,distance(wp.xz,chosen.xy)));
+	NORMAL=normalize((VIEW_MATRIX*vec4(n,0.)).xyz);
+	ALBEDO=c*mix(.55,1.,smoothstep(.3,.95,r.b))*mix(1.,st_cloud(wp.xz*1.6),.7);
+	ROUGHNESS=rough;
+	SPECULAR=spec;
+	AO=mix(.45,1.,r.b);
+	AO_LIGHT_AFFECT=.2;
+	EMISSION=fire;
+	FOG=st_air(wp,CAMERA_POSITION_WORLD);
+}

@@ -1,0 +1,25 @@
+// Air and light of the menu stage. Written by native/menu_stage.hpp, linear colours.
+uniform vec3 sun_dir=vec3(-.5,.6,.5);
+uniform vec3 haze=vec3(.42,.50,.62);
+uniform vec3 haze_sun=vec3(.9,.7,.45);
+uniform vec4 mist=vec4(.003,.012,.30,0.); // density, ground mist, how fast it thins upwards, night
+uniform vec4 sky_state=vec4(.35,0.,0.,0.); // clouds, rain, wet ground, drift of the clouds
+uniform float ground_y=0.; // where the ground mist lies
+float st_hash(vec2 p){vec3 v=fract(p.xyx*vec3(.1031,.1030,.0973));v+=dot(v,v.yzx+33.33);return fract((v.x+v.y)*v.z);}
+float st_noise(vec2 p){vec2 a=floor(p),f=fract(p);f=f*f*(3.-2.*f);
+	return mix(mix(st_hash(a),st_hash(a+vec2(1.,0.)),f.x),mix(st_hash(a+vec2(0.,1.)),st_hash(a+1.),f.x),f.y);}
+float st_fbm(vec2 p){float s=0.,a=.5;for(int i=0;i<4;i++){s+=a*st_noise(p);p=mat2(vec2(1.6,1.2),vec2(-1.2,1.6))*p+3.1;a*=.5;}return s;}
+vec4 st_air(vec3 p,vec3 eye){
+	vec3 d=p-eye;
+	float far=length(d);
+	d/=max(far,.001);
+	float low=exp(-max(p.y-ground_y,-1.)*mist.z);
+	float a=1.-exp(-far*mist.x-max(0.,far-22.)*mist.y*low);
+	float s=pow(max(0.,dot(d,sun_dir)),5.);
+	return vec4(mix(haze,haze_sun,s),min(a,.97));
+}
+// Shadows of the clouds wander over land, walls and woods alike.
+float st_cloud(vec2 p){
+	float c=st_noise(p*.031+vec2(sky_state.w*.55,sky_state.w*.21))*.65+st_noise(p*.075+vec2(sky_state.w*1.2,.0))*.35;
+	return 1.-.46*smoothstep(.74-.44*sky_state.x,.92-.36*sky_state.x,c)*(1.-mist.w);
+}
