@@ -1,0 +1,238 @@
+shader_type spatial;
+render_mode unshaded,cull_disabled;
+#include "res://scenes/coop/relief.gdshaderinc"
+#include "res://scenes/coop/valley_palette.gdshaderinc"
+#include "res://scenes/coop/soil.gdshaderinc"
+// Bark of the old woods, layer 4 of native/detail.hpp. Its UV already counts plates.
+uniform sampler2DArray near_plates:repeat_enable,filter_linear_mipmap_anisotropic;
+uniform vec2 bark_scale=vec2(0.);
+varying vec3 grown;
+varying vec4 stuff;
+uniform sampler2D bark:filter_linear_mipmap_anisotropic;
+uniform sampler2D canopy:filter_linear_mipmap_anisotropic;
+uniform vec3 tint=vec3(1.);
+// Native broadleaf crowns carry bough normals and baked depth in UV2.x.
+uniform bool boughs=false;
+// Trees of the threatening old woods: black trunks, dull, cold leaves.
+uniform float ancient=0.;
+// Woods of the Mondwurzforst with closed crowns, see native/canopy.hpp.
+uniform float lush=0.;
+// Crowns of the forest one can walk through. They open for the player.
+// 2 stands for the trees of the glades, which give way to every building.
+uniform float hall=0.;
+// Weathered grey-brown bark in the iron realm instead of red pine.
+uniform float weathered=0.;
+// Realms with crowns of their own colour, see native/elven_face.hpp. 0 none,
+// 1 to 6 the glades of the Silberwald, 7 its World Tree.
+varying flat int hue_;
+const vec3 CROWNS[9]={vec3(1.),vec3(1.10,1.10,.52),vec3(.72,1.10,.94),vec3(.92,1.14,.66),vec3(.74,1.16,.56),vec3(.88,1.06,.86),vec3(1.26,.97,.48),vec3(.98,1.42,.70),vec3(.74,.98,.86)};
+varying float above;
+varying float height;
+varying vec3 local;
+varying float fade;
+// A falling trunk has left its foot in the ground, see native/stump.hpp.
+varying float severed;
+varying float shade;
+varying vec3 stand;
+varying vec3 bough_n;
+// Closed crowns, see native/canopy.hpp: the skin in its own frame.
+varying vec3 skin_n;
+varying float size_;
+void vertex(){
+ local=VERTEX;
+ skin_n=NORMAL;
+ size_=length(MODEL_MATRIX[1].xyz);
+ height=clamp(VERTEX.y,0.,1.);
+ float phase=INSTANCE_CUSTOM.r*6.283;
+ float breeze=sin(TIME*1.25+phase)+.35*sin(TIME*2.7+phase+VERTEX.y*6.);
+ // Every tree grows differently: height, girth and a lopsided crown.
+ float girth=fract(INSTANCE_CUSTOM.r*7.31);
+ float turn=atan(VERTEX.z,VERTEX.x);
+ float leafy=smoothstep(.14,.34,height);
+ VERTEX.xz*=mix(1.,.90+.26*girth+(boughs?.13:.06)*sin(turn*2.+INSTANCE_CUSTOM.r*43.)+(boughs?.08:.05)*sin(turn*3.+height*7.+INSTANCE_CUSTOM.b*31.),leafy);
+ VERTEX.y*=.90+.22*INSTANCE_CUSTOM.b;
+ VERTEX.x+=.05*(girth-.5)*height*height;
+ VERTEX.x+=breeze*.014*height*height;
+ VERTEX.z+=.006*sin(TIME*1.74+phase+VERTEX.x)*height;
+ if(hall>1.5)VERTEX*=lr_soil_wild(lr_soil(MODEL_MATRIX[3].xz),INSTANCE_CUSTOM.r);
+ fade=INSTANCE_CUSTOM.g;
+ severed=1.-INSTANCE_CUSTOM.a;
+ hue_=severed<.5?int(severed*25.+.5):0;
+ shade=.86+INSTANCE_CUSTOM.b*.24;
+ bough_n=mat3(MODEL_MATRIX)*NORMAL;
+ grown=(MODEL_MATRIX*vec4(VERTEX,1.)).xyz;
+ stuff=COLOR;
+ // Neighbours share a tendency, single trees step out of line.
+ vec2 at=MODEL_MATRIX[3].xz;
+ stand=vec3(.5+.5*sin(at.x*.21+1.7*sin(at.y*.13))*cos(at.y*.17),girth,fract(INSTANCE_CUSTOM.r*23.7));
+    above=grown.y-MODEL_MATRIX[3].y;
+    LR_LIFT(lr_rise(MODEL_MATRIX[3].xz));
+}
+void fragment(){
+ bool leaf=UV2.x>.5;
+ if(severed>.5 && !leaf && local.y<.068)discard;
+ bool skin=UV2.x>1.75;
+ vec3 leaf_n=normalize(bough_n);
+ float pocket=1.;
+ vec4 c;
+ if(skin){
+  // Foliage plate from above and from the side, a leaf is a hand long.
+  // Which plate fits is asked of the face itself, a steep flank under a round
+  // shoulder would otherwise pull the leaves into long streaks.
+  vec3 face_=cross(dFdx(local),dFdy(local));
+  // On the giants of the elves the leaves stay leaves and the folds shallow.
+  float giant=lush>.5?smoothstep(5.,9.,size_):0.;
+  vec3 own=normalize(skin_n),at=local*size_*.17*mix(1.,1.55,giant),lay=normalize(own+normalize(face_+vec3(0.,1.e-9,0.))*(dot(face_,own)<0.?-1.3:1.3));
+  float top=smoothstep(.42,.72,abs(lay.y));
+  bool east=abs(lay.x)>abs(lay.z);
+  vec4 above_=texture(near_plates,vec3(at.xz,5.)),beside=texture(near_plates,vec3(east?at.zy:at.xy,5.));
+  vec2 st=above_.xy*2.-1.,sb=beside.xy*2.-1.;
+  vec3 turned=mix(east?vec3(0.,sb.y,sb.x):vec3(sb.x,sb.y,0.),vec3(st.x,0.,st.y),top);
+  float near_=1.-smoothstep(.012,.06,fwidth(at.x)+fwidth(at.z));
+  vec2 body_=mix(beside.ba,above_.ba,top);
+  // Twigs in bunches, still to be read when a leaf is less than a pixel.
+  vec4 bunch=mix(texture(near_plates,vec3((east?at.zy:at.xy)*.27,5.)),texture(near_plates,vec3(at.xz*.27,5.)),top);
+  // Bunches carry a relief of their own, so a crown never reads as one stone.
+  vec2 sw=bunch.xy*2.-1.;
+  vec3 swell=mix(east?vec3(0.,sw.y,sw.x):vec3(sw.x,sw.y,0.),vec3(sw.x,0.,sw.y),top);
+  // The World Tree is vast. Folds as deep as on a small crown would read as clay.
+  leaf_n=normalize(mat3(MODEL_MATRIX)*(own+(turned*mix(1.5,.85,near_)+swell*2.2)*(hue_==7?.42:mix(1.,.50,giant))));
+  pocket=mix(mix(.36,.46,giant),1.10,smoothstep(.20,.60,body_.x))*mix(mix(.52,.72,giant),mix(1.22,1.12,giant),smoothstep(.28,.62,bunch.b));
+  c=vec4(mix(vec3(.24,.31,.13),vec3(.44,.53,.24),body_.y)*(.42+1.20*body_.y),1.);
+ }else{
+  c=leaf?texture(canopy,UV,-.28):texture(bark,UV);
+  // Sprays belong to the skin behind them and share its brightness.
+  if(leaf && lush>.5)c.rgb=mix(c.rgb*1.55,vec3(.30,.38,.17),.30);
+ }
+ vec3 sun=normalize(VALLEY_SUN);
+ vec3 green;
+ float key;
+ float value=dot(c.rgb,vec3(.3,.6,.1));
+ if(boughs){
+  vec3 n=leaf_n;
+  key=max(0.,dot(n,sun));
+  vec3 young=vec3(.375,.455,.175);
+  vec3 deep=vec3(.205,.325,.150);
+  vec3 warm=vec3(.50,.415,.15);
+  vec3 hue=mix(deep,young,clamp(stand.x*.62+stand.z*.45,0.,1.));
+  hue=mix(hue,warm,smoothstep(.91,.99,stand.z)*.50);
+  hue=mix(hue,c.rgb*vec3(.56,.68,.54),.28);
+  float depth=clamp((UV2.x-(skin?2.:1.))*2.,0.,1.)*mix(.66,1.,1.-UV.y);
+  green=hue*(.42+1.02*value)*shade*(mix(.34,.70,depth)+mix(.30,.72,depth)*smoothstep(-.15,1.,dot(n,sun)));
+  // Sunlit leaf tips let light through on the bright side only.
+  green+=vec3(.070,.064,.014)*key*key*depth*(1.-UV.y);
+  green*=pocket;
+  // Seen from below the roof of the wood glows a little where the sun is behind it.
+  if(lush>.5 && lr_lens_slope.w>.5)green+=vec3(.135,.190,.050)*(.35+1.1*value)*smoothstep(.15,-.75,n.y)*mix(.6,1.,value);
+ }else{
+  vec3 d=mat3(MODEL_MATRIX)*vec3(local.x,.07+height*.08,local.z);
+  key=max(0.,dot(normalize(d),sun));
+  float sky=smoothstep(.10,.96,height);
+  float outer=smoothstep(.22,.95,length(local.xz)/(.30*(1.-height)+.035));
+  vec3 hue=mix(vec3(.195,.335,.215),vec3(.335,.425,.205),clamp(stand.x*.55+stand.y*.5,0.,1.));
+  hue=mix(hue,c.rgb*tint*.74,.34);
+  float depth=mix(.50,1.,outer)*mix(.70,1.,1.-UV.y);
+  green=hue*(.46+1.15*value)*shade*depth*(.40+.30*sky+.78*key);
+  green+=vec3(.070,.066,.020)*key*sky*outer*(1.-UV.y);
+ }
+ if(leaf){
+  // Each crown is one round body in the sun: bright shoulder, blue-green lee,
+  // dark gaps where it meets its neighbours. Reads as a roof from afar.
+  vec3 body=normalize(mat3(MODEL_MATRIX)*vec3(local.x,(height-.56)*.62+.02,local.z)+vec3(0.,1.e-4,0.));
+  float dome=smoothstep(-.35,.95,dot(body,sun));
+  float gap=smoothstep(.20,.74,height);
+  green*=mix(vec3(.60,.70,.80),mix(vec3(1.00,1.00,1.00),vec3(1.24,1.20,1.04),ancient),dome)*mix(.70,1.06,gap);
+  // Whole stands lean to blue-green or to olive, wider than a single tree.
+  float drift=.5+.5*sin(grown.x*.047+1.9*sin(grown.z*.031))*cos(grown.z*.043+1.3*sin(grown.x*.029));
+  green*=mix(vec3(.88,1.00,1.10),mix(vec3(1.02,.98,.92),vec3(1.12,1.03,.84),ancient),smoothstep(.2,.8,drift));
+ }
+ vec3 trunk=c.rgb*vec3(.98,.93,.85)*(.50+.46*key)*mix(.72,1.,smoothstep(.0,.12,height));
+ if(weathered>0.)trunk=mix(trunk,dot(trunk,vec3(.3,.6,.1))*vec3(1.13,.99,.83),weathered);
+ if(ancient>0.){
+  float g=dot(green,vec3(.3,.6,.1));
+  vec3 gloom=mix(vec3(.40,.60,.44),vec3(.60,.58,.34),smoothstep(.78,1.,stand.z))*g*1.45;
+  // Rags of grey moss hang from the tips.
+  gloom=mix(gloom,vec3(.46,.52,.44)*(g*1.25+.03),smoothstep(.55,1.,UV.y)*.30);
+  green=mix(green,gloom,.80*ancient)*mix(1.,mix(.58,.84,
+smoothstep(.28,.82,height)),ancient);
+  float t=dot(trunk,vec3(.3,.6,.1));
+  trunk=mix(trunk,mix(vec3(.62,.58,.56),vec3(.48,.60,.40),smoothstep(.45,.75,fract(stand.y*3.7+UV.y*.4)))*t*.92,.72*ancient);
+ }
+ if(hue_>0)green=mix(green,CROWNS[hue_]*dot(green,vec3(.3,.6,.1))*1.10,hue_==7?.85:.50+.30*stand.x);
+ if(lush>.5 && leaf)green=mix(vec3(dot(green,vec3(.3,.6,.1))),green,.92)*vec3(.88,.93,.80);
+ // Under cloud and moon the roof of the wood falls back with its ground.
+ float dusk=1.-smoothstep(.50,.94,dot(lr_day_tint.rgb,vec3(.27,.60,.13)));
+ if(lush>.5 && leaf)green*=mix(vec3(1.),vec3(.66,.70,.78),dusk*lr_day_air.w)*(1.-.22*lr_sky.x*lr_day_air.w);
+ if(hue_==8 && leaf){
+  // High spruce and larch: dark needles, old snow on the crowns of some.
+  green*=mix(.80,1.,ancient);
+  float rime=smoothstep(.62,.98,height*.75+value*.55+stand.x*.16)*smoothstep(.30,.75,stand.y)*(1.-.62*ancient);
+  green=mix(green,vec3(.70,.75,.80)*(.50+.55*value+.25*key),rime*.62);
+ }
+ // The old spruce stands on a foot of its own, see native/oldwood.hpp.
+ if(bark_scale.x>1.5 && !leaf && local.y<.24)discard;
+ if(bark_scale.x>0. && !leaf && stuff.g<.12){
+  trunk=mix(vec3(.24,.17,.11),vec3(.50,.39,.25),stuff.r)*(.55+.6*key);
+ }else if(bark_scale.x>0. && !leaf){
+  // Cotangent frame from the picture itself, limbs run in every direction.
+  vec3 n=normalize(bough_n);
+  vec3 pa=dFdx(grown),pb=dFdy(grown);
+  vec2 ua=dFdx(UV),ub=dFdy(UV);
+  vec3 ga=cross(pb,n),gb=cross(n,pa);
+  vec3 tu=ga*ua.x+gb*ub.x,tv=ga*ua.y+gb*ub.y;
+  float inv=inversesqrt(max(max(dot(tu,tu),dot(tv,tv)),1.e-12));
+  vec4 plate=texture(near_plates,vec3(UV*bark_scale,4.));
+  vec2 sl=plate.xy*2.-1.;
+  vec3 fine=normalize(n+(tu*sl.x+tv*sl.y)*inv*1.15);
+  key=max(0.,dot(fine,sun));
+  float hue=fract(stand.y*3.7);
+  vec3 wood=mix(vec3(.300,.245,.195),vec3(.330,.315,.285),smoothstep(.35,.75,hue));
+  wood*=(.46+1.18*plate.a)*mix(.74,1.05,smoothstep(.10,.62,plate.b))
+;
+  // Moss climbs the shaded side, thick on the roots and on every upper face.
+  float wild=sin(grown.x*5.1+grown.y*2.3)*sin(grown.z*4.7-grown.y*1.9)*.5+.5;
+  float damp=smoothstep(.46,.88,max(n.y*.95+.05,(1.-smoothstep(.0,.20,height))*.78-dot(n,vec3(-.6,0.,.5))*.18)+(wild-.5)*.42+(plate.b-.45)*.30);
+  wood=mix(wood,mix(vec3(.150,.190,.070),vec3(.300,.335,.125),plate.b*.7+wild*.3)*(.66+.7*plate.a),damp*.88);
+  if(stuff.g<.35)wood=vec3(.46,.33,.20)*(.45+1.2*plate.a);
+  trunk=wood*(.46+.78*key+.08*max(0.,n.y))*mix(.42,1.,smoothstep(-.02,.055,local.y));
+  trunk*=mix(1.,.80,smoothstep(.22,.42,height));
+  // Silver bark below the coloured crowns, palest on the World Tree.
+  if(hue_>0)trunk=mix(trunk,vec3(dot(trunk,vec3(.3,.6,.1)))*vec3(1.36,1.38,1.34),hue_==7?.72:.42);
+ }
+ if(leaf && c.a<mix(.21,.41,smoothstep(0.,.045,fwidth(UV.x))))discard;
+ if(fade<.995 && fract(52.982*fract(dot(FRAGCOORD.xy,vec2(.06711056,.00583715))))>fade)discard;
+ if(hall>.5 || lr_lens_slope.w>.5){
+  float keep=1.;
+  if(lr_lens_slope.w>.5){
+   // Never a leaf in the eye, and nothing between the eye and the men it looks at.
+   float away=-VERTEX.z/lr_lens_eye.w;
+   float steep=smoothstep(.22,.60,lr_lens_slope.z*lr_lens_eye.w);
+   float high=(INV_VIEW_MATRIX*vec4(VERTEX,1.)).y;
+   float before=smoothstep(mix(.78,1.25,steep),mix(1.02,1.75,steep),away);
+   float crown_=smoothstep(1.7,3.8,above)*(1.-smoothstep(lr_lens_eye.y-.4,lr_lens_eye.y+.7,high));
+   if(hall<.5)crown_*=(leaf || length(local.xz)>.045?1.:0.)*.92;
+   keep=min(smoothstep(.45,mix(1.1,2.6,(leaf || (hall<.5 && length(local.xz)>.045))?1.:0.),length(VERTEX)),1.-lr_roof*crown_*(1.-before));
+  }else keep=1.-lr_roof*smoothstep(1.7,3.8,above);
+  if(hue_==7 && !leaf && length(local.xz)<.09)keep=1.;
+  if(keep<.995 && fract(52.982*fract(dot(FRAGCOORD.xy,vec2(.06711056,.00583715))))>=keep)discard;
+ }
+ // The leaf and bark grades are authored in display space.
+ vec3 paint=max(leaf?green:trunk,vec3(0.));
+ ALBEDO=valley_output(valley_grade(paint,key,(bark_scale.x>0. && !leaf?.20:.65)*(1.-smoothstep(.0,.29,height)),.024));
+ if(lush>.5 && dusk*lr_day_air.w>.02){
+  // By night fireflies rest in the leaves. The World Tree keeps a light of
+  // its own that wanders up the furrows of its bark.
+  if(leaf){
+   vec3 q=grown*(hue_==7?.80:.62),cell=floor(q);
+   float pick=fract(sin(dot(cell,vec3(12.99,78.23,37.72)))*43758.55);
+   vec3 to=fract(q)-.5-.22*vec3(sin(pick*91.+TIME*.7),sin(pick*57.+TIME*.5),cos(pick*33.+TIME*.6));
+   float blink=smoothstep(.1,.9,sin(TIME*(.5+pick)+pick*151.));
+   float d=dot(to,to);
+   ALBEDO+=mix(vec3(.62,.86,.28),vec3(.34,.90,.70),hue_==7?.8:0.)*(exp(-d*(hue_==7?70.:120.))*1.2+exp(-d*(hue_==7?9.:17.))*(hue_==7?.34:.20))*blink*step(hue_==7?.55:.86,pick)*dusk*lr_day_air.w;
+  }else if(hue_==7){
+   float vein=smoothstep(.40,.14,texture(near_plates,vec3(UV*bark_scale,4.)).b)*(.62+.38*sin(grown.y*.30-TIME*.45+sin(grown.x*.7+grown.z*.5)*1.9))*smoothstep(-.02,.10,height);
+   ALBEDO+=vec3(.16,.72,.56)*vein*dusk*lr_day_air.w;
+  }
+ }
+}
+              

@@ -1,0 +1,66 @@
+shader_type spatial;
+render_mode unshaded,cull_disabled;
+// A leaf of the great books. The mesh is a grid: x runs from the spine to the
+// edge, y from -.5 to .5. INSTANCE_CUSTOM.x turns it from the right side (0)
+// to the left (1), .y and .z name the print of the two faces: 0 now, 1 before.
+#include "res://scenes/coop/mine_light.gdshaderinc"
+uniform sampler2D now : filter_linear_mipmap,repeat_disable;
+uniform sampler2D before : filter_linear_mipmap,repeat_disable;
+uniform vec2 leaf=vec2(.95,1.10);
+uniform float reading=0.; // 1 while the book fills the view: even light
+uniform vec3 paper=vec3(.905,.830,.640);
+uniform vec3 stain=vec3(.560,.400,.215);
+varying vec3 wp;
+varying vec3 wn;
+varying vec2 at;
+varying flat vec4 form;
+float rest(float t){return .035+.13*(1.-exp(-7.*t))*(1.-.55*t*t);}
+vec2 bow(float t,float u){
+    // The free edge trails behind, then swings over.
+    float turn=3.14159265*u,lag=1.15*sin(turn);
+    vec2 p=vec2(0.);
+    const int N=8;
+    for(int i=0;i<N;++i){
+        float s=(float(i)+.5)/float(N)*t;
+        float a=turn+lag*(.62-1.25*s*(1.25-.45*s));
+        p+=vec2(cos(a),sin(a))*t/float(N);
+    }
+    float flat_=pow(abs(cos(turn)),2.);
+    p.x*=leaf.x;p.y=max(0.,p.y)*leaf.x;
+    p.y+=rest(t)*mix(.62,1.,flat_)+.004;
+    return p;
+}
+void vertex(){
+    form=INSTANCE_CUSTOM;
+    float t=VERTEX.x,u=form.x;
+    vec2 p=bow(t,u),q=bow(min(1.,t+.02),u)-bow(max(0.,t-.02),u);
+    at=vec2(t,.5-VERTEX.y);
+    VERTEX=vec3(p.x,VERTEX.y*leaf.y,p.y);
+    NORMAL=normalize(vec3(-q.y,0.,q.x));
+    wp=(MODEL_MATRIX*vec4(VERTEX,1.)).xyz;
+    wn=normalize(mat3(MODEL_MATRIX)*NORMAL);
+}
+vec4 print_of(float which,vec2 uv){return which<.5?texture(now,uv):which<1.5?texture(before,uv):vec4(0.);}
+void fragment(){
+    vec3 eye=normalize(CAMERA_POSITION_WORLD-wp),n=normalize(wn);
+    bool front=dot(n,eye)>0.;
+    if(!front)n=-n;
+    vec2 uv=vec2(front?.5+.5*at.x:.5-.5*at.x,at.y);
+    vec4 ink=print_of(front?form.y:form.z,uv);
+    // Fibres, foxing and a darker rim.
+    vec3 q=vec3(uv*vec2(17.,10.),front?1.:4.);
+    float cloud=mine_noise(q*.45)*.6+mine_noise(q*1.3)*.4,fibre=mine_noise(vec3(uv.x*420.,uv.y*60.,2.));
+    vec2 rim=vec2(1.-at.x,.5-abs(at.y-.5));
+    float edge=smoothstep(.10,.0,rim.x+.03*(cloud-.5))+smoothstep(.075,.0,rim.y+.03*(cloud-.5));
+    vec3 c=paper*(.96+.05*fibre);
+    c=mix(c,stain*1.35,clamp(.16*smoothstep(.45,.9,cloud)+.42*edge,0.,.75));
+    float fold=smoothstep(.16,.0,at.x);
+    c*=1.-.46*fold*fold;
+    vec3 painted=c*(1.-ink.a)+ink.rgb*mix(1.,.80,fold*fold);
+    vec3 sum=mine_lit(wp,n,eye,painted,.82,0.,1.-.4*fold,false,1.);
+    sum+=pow(painted,vec3(2.2))*form.w*vec3(.36,.25,.12);
+    vec3 lit=mine_out(sum);
+    vec3 even=painted*(1.02-.10*length(uv-vec2(.5,.45)))*mix(.86,1.,clamp(n.z*.5+.6,0.,1.))*dim;
+    if(!OUTPUT_IS_SRGB)even=pow(max(even,vec3(0.)),vec3(2.2));
+    ALBEDO=mix(lit,even,reading*.90);
+}

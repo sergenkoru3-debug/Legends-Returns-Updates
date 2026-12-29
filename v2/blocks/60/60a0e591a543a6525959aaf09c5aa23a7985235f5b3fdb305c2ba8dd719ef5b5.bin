@@ -1,0 +1,172 @@
+shader_type spatial;
+render_mode unshaded, cull_back, depth_draw_opaque;
+#include "res://scenes/coop/relief.gdshaderinc"
+uniform sampler2D masonry:source_color,filter_linear_mipmap_anisotropic,repeat_disable;
+uniform sampler2D relief:hint_normal,filter_linear_mipmap,repeat_disable;
+uniform sampler2D surface:filter_linear_mipmap,repeat_disable;
+#include "res://scenes/coop/valley_palette.gdshaderinc"
+#include "res://scenes/coop/shine.gdshaderinc"
+varying vec3 world_n;
+varying vec3 world_t;
+varying vec3 world_b;
+varying vec3 wp;
+varying float course;
+varying flat float scar;
+// Baked per module in native/fort_shade.hpp. Eight sun bearings, open sky as mean.
+uniform sampler3D sight_low:filter_linear,repeat_disable;
+uniform sampler3D sight_high:filter_linear,repeat_disable;
+uniform vec3 sight_origin;
+uniform vec3 sight_extent=vec3(0.);
+varying vec3 sight_at;
+varying flat vec4 toward_low;
+varying flat vec4 toward_high;
+const vec3 SUN=vec3(-.4476,.8,.4);
+vec3 to_display(vec3 c){return mix(c*12.92,1.055*pow(max(c,vec3(.0031308)),vec3(1./2.4))-.055,step(vec3(.0031308),c));}
+vec3 to_linear(vec3 c){return mix(c/12.92,pow((c+.055)/1.055,vec3(2.4)),step(vec3(.04045),c));}
+void vertex(){
+    scar=INSTANCE_CUSTOM.x;
+    if(INSTANCE_CUSTOM.y>.5 && scar>.45){
+        // Erode only the crown of the curtain. Matching vertices on
+        // either side of a UV seam share this exact displacement.
+        float seed=dot(MODEL_MATRIX[3].xz,vec2(12.41,31.8));
+        float rift=abs(VERTEX.x-.065*sin(seed));
+        float dent=(1.-smoothstep(.028,.195,rift))*smoothstep(.82,1.71,VERTEX.y);
+        VERTEX.y-=dent*(scar>.9?.53:.23);
+    }
+    vec2 cell=floor(UV*4.0);
+    course=cell.y*4.+cell.x;
+    if(course==11. && VERTEX.y>3.376 && INSTANCE_CUSTOM.w<.5){
+        float h=VERTEX.y-3.376;
+        float phase=TIME*4.9+VERTEX.x*14.+VERTEX.z*8.+MODEL_MATRIX[3].x;
+        VERTEX.xz+=h*vec2(.13*sin(phase)+.07*sin(phase*1.73),.15*cos(phase*.89));
+        VERTEX.y+=h*.18*sin(phase*1.71);
+    }
+    wp=(MODEL_MATRIX*vec4(VERTEX,1.)).xyz;
+    // Step clear of the surface cell, then read in the module's own frame.
+    sight_at=VERTEX+NORMAL*.055;
+    vec2 ground=(inverse(mat3(MODEL_MATRIX))*vec3(SUN.x,0.,SUN.z)).xz;
+    float bearing=mod(atan(ground.y,ground.x)*1.2732395,8.);
+    toward_low=max(vec4(0.),1.-abs(mod(vec4(0.,1.,2.,3.)-bearing+4.,8.)-4.));
+    toward_high=max(vec4(0.),1.-abs(mod(vec4(4.,5.,6.,7.)-bearing+4.,8.)-4.));
+    world_n=normalize(MODEL_NORMAL_MATRIX*NORMAL);
+    // A diagonal curtain spans more ground than a straight one. Match
+    // both texture axes in world space, inside the existing atlas gutter.
+    // The same coordinates drive albedo, normal and packed ORM.
+    vec3 tu=mat3(MODEL_MATRIX)*TANGENT;
+    vec3 tv=mat3(MODEL_MATRIX)*BINORMAL;
+    vec2 span_uv=max(vec2(length(tu),length(tv)),vec2(0.00001));
+    world_t=tu/span_uv.x;
+    world_b=tv/span_uv.y;
+    if(course<3.5){
+        vec2 mid=(cell+vec2(.5))*.25;
+        UV=mid+(UV-mid)*(span_uv/max(span_uv.x,span_uv.y));
+    }
+    LR_LIFT(lr_rise(wp.xz));
+}
+void fragment(){
+    vec3 surface_rgb=texture(surface,UV).rgb;
+    // Light in display space on both renderers. Vulkan samples linear texels.
+    vec3 ink=texture(masonry,UV).rgb;
+    vec3 broad=texture(masonry,UV,2.1).rgb;
+    if(!OUTPUT_IS_SRGB){ink=to_display(ink);broad=to_display(broad);}
+    // Same drawing contrast as the troops: lift fine strokes over a soft copy.
+    ink=max(vec3(.008),ink+clamp(ink-broad,vec3(-.11),vec3(.11))*.70);
+    // Large rocks and shells stretch one atlas cell over metres. Repeat the
+    // same painting smaller there, so that every surface carries equal detail.
+    vec2 ux=dFdx(UV),uy=dFdy(UV);
+    float density=4.*sqrt((dot(ux,ux)+dot(uy,uy))/max(1e-9,dot(dFdx(wp),dFdx(wp))+dot(dFdy(wp),dFdy(wp))));
+    float sparse=1.-smoothstep(.50,.92,density);
+    vec2 bump=vec2(0.);
+    if(sparse>.01){
+        vec2 home=floor(UV*4.),inner=(fract(UV*4.)-.5)*2.37+.31;
+        vec2 fold=abs(fract(inner*.5)*2.-1.),way=sign(.5-fract(inner*.5));
+        vec2 fine_uv=(home+.06+.88*fold)*.25;
+        vec3 fine=textureGrad(masonry,fine_uv,ux*2.1,uy*2.1).rgb;
+        vec3 mean=textureLod(masonry,fine_uv,5.).rgb;
+        if(!OUTPUT_IS_SRGB){fine=to_display(fine);mean=to_display(mean);}
+        float grain=clamp(dot(fine,vec3(.3,.6,.1))/max(.06,dot(mean,vec3(.3,.6,.1))),.35,1.9);
+        ink*=mix(1.,pow(grain,1.25),sparse*.95);
+        bump=-(textureGrad(relief,fine_uv,ux*2.1,uy*2.1).xy-.5)*way*1.5*sparse;
+    }
+    vec3 rock=ink*COLOR.rgb;
+    if(course<3.5){
+        // Slow drift across the whole curtain hides the repeating module.
+        float drift=sin(wp.x*1.37+1.9*sin(wp.z*.83))+.6*sin(wp.x*2.9-wp.y*1.7+wp.z*2.3);
+        rock*=vec3(1.)+drift*vec3(.055,.045,.030);
+    }
+    vec2 rg=(texture(relief,UV).xy-.5)*1.78+bump;
+    vec3 N=normalize(world_n*sqrt(max(.1,1.-dot(rg,rg)))+world_t*rg.x+world_b*rg.y);
+    vec3 L=normalize(SUN);
+    float sunlit=1.,open_sky=1.;
+    if(sight_extent.x>0.){
+        vec3 cell=(sight_at-sight_origin)/sight_extent;
+        vec4 a=texture(sight_low,cell),b=texture(sight_high,cell);
+        sunlit=mix(.30,1.,smoothstep(.12,.82,dot(a,toward_low)+dot(b,toward_high)));
+        open_sky=dot(a+b,vec4(.125));
+    }
+    vec3 eye_dir=LR_EYE;
+    vec3 H=normalize(eye_dir+L);
+    float nl=max(0.,dot(N,L));
+    float nh=max(.001,dot(N,H));
+    float rough=clamp(surface_rgb.g,.2,1.);
+    float metal=surface_rgb.b;
+    // Light rig of the troops in orc_v4/club.gdshader, so that a soldier and
+    // the wall behind stand in one light: broad sky fill, warm key, back bounce.
+    float key=nl*sunlit;
+    float dome=clamp(N.y*.5+.5,0.,1.);
+    vec3 fill=mix(vec3(.375,.326,.280),vec3(.548,.630,.768),dome)*mix(.70,1.03,open_sky);
+    float bounce=max(0.,dot(N,normalize(vec3(.64,.42,-.75))));
+    float ao=(.64+.36*surface_rgb.r)*(.78+.22*smoothstep(-.10,.42,wp.y));
+    float rim=pow(1.-clamp(abs(dot(eye_dir,N)),0.,1.),3.);
+    vec3 spec=mix(vec3(.050),rock*.92,metal)*pow(nh,mix(90.,6.,rough))*(3.-2.4*rough)*mix(.18,1.,sunlit);
+    if((course>7.5 && course<8.5) || course>14.5){
+        // Hanging cloth: soft vertical folds, deeper towards the free hem.
+        float along=dot(wp,normalize(cross(vec3(0.,1.,.001),world_n)));
+        float fold=sin(along*41.+1.3*sin(wp.y*5.+along*9.));
+        rock*=.93+.11*fold;
+    }
+    vec3 lit=rock*(fill+vec3(1.02,.872,.655)*key+vec3(.14,.155,.20)*bounce*open_sky)*(1.-metal*.12);
+    lit=mix(vec3(dot(lit,vec3(.27,.58,.15))),lit,1.09)+spec+vec3(.24,.28,.33)*rim*(.35+.65*dome)*(.55+metal)*open_sky;
+    // Worn edges catch the light where a bevel turns within a few pixels.
+    float pixel=length(fwidth(wp));
+    float bend=smoothstep(.10,.62,length(fwidth(world_n)))*(1.-smoothstep(.014,.034,pixel));
+    lit+=(rock*.42+vec3(.040,.037,.031))*bend*(.30+.70*max(key,.45*dome))*open_sky;
+    lit*=ao;
+    lit=(lit-.32)*1.05+.328;
+    if(course>9.5 && course<10.5){
+        float glow=.37+.15*sin(TIME*2.7+wp.y*6.+wp.x);
+        lit+=rock*vec3(.10,.34,.56)*(.7+.6*glow)+vec3(.02,.26,.44)*(.10+rim+glow*max(0.,N.y));
+    }
+    if(course>10.5 && course<11.5){
+        float ember=.75+.21*sin(TIME*7.+wp.y*18.+wp.x*6.);
+        lit+=vec3(2.51,.48,.026)*COLOR.rgb*ember*(.46+rock.r+.58*rim);
+    }
+    float glint=clamp(.65+.22*sin(4.5*TIME+wp.z*4.)+.13*cos(wp.x*6.-TIME*7.1),.2,1.);
+    // The existing atlas has separate ice and forge faces. Keep the warm spill local.
+    if(course>10.5 && course<11.5)lit+=vec3(.76,.19,.014)*COLOR.rgb*glint;
+    lit+=rim*(vec3(.12,.074,.030)*key+metal*.056)*ao;
+    if(scar>.1 && course<9.5){
+        // Reuse the grain and mortar in the current stone atlas.
+        float breakup=clamp(.65*surface_rgb.r+.32*surface_rgb.g+.38*rg.y,0.,1.);
+        float stain=smoothstep(.15,.83,wp.y*.29+.49*scar+.38*(1.-breakup)-.23);
+        float crust=1.-smoothstep(.21,.56,breakup);
+        lit*=mix(vec3(1.),vec3(.21,.164,.139),stain*(.34+.62*scar));
+        lit+=vec3(.145,.113,.085)*scar*crust*(1.-stain);
+        if(scar>.58){
+            float heat=stain*crust*scar*(.78+.22*sin(TIME*4.+wp.x*8.+wp.z*9.));
+            lit+=vec3(.61,.104,.012)*heat;
+        }
+    }
+    // Roll highlights off by their peak, so pale stone keeps grain and hue.
+    if(course<9.5 || course>11.5)lit=valley_grade(max(lit,vec3(0.)),key,.30*(1.-smoothstep(0.,.48,wp.y)),.009);
+    vec3 shown=max(lit,vec3(0.));
+    // Runes and embers shine themselves, masonry waits for sun and lamps.
+    if(course<9.5 || course>11.5)shown=lr_day(lr_wet_skin(shown,N,eye_dir,1.),INV_VIEW_MATRIX[3].y,.06);
+    shown+=lr_shine(wp,N,eye_dir,rock,metal*.8)*.5;
+    float peak=max(shown.r,max(shown.g,shown.b));
+    float limit=course>9.5 && course<10.5?.98:.90;
+    if(peak>.6 && (course<10.5 || course>11.5))shown*=(.6+(limit-.6)*(1.-exp(-(peak-.6)/(limit-.6))))/peak;
+    lit=OUTPUT_IS_SRGB?shown:to_linear(shown);
+    ALBEDO=lit;
+}
+            
