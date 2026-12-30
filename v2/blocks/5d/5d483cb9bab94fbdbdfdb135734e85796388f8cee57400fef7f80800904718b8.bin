@@ -1,0 +1,181 @@
+shader_type spatial;
+render_mode unshaded;
+#include "res://scenes/coop/valley_palette.gdshaderinc"
+#include "res://scenes/coop/coast_paint.gdshaderinc"
+// Chiselled blocks from native/crowns_scape.hpp. COLOR.rgb holds the rounded normal
+// for worn edges, COLOR.a the block tone, UV the edge distance and daylight.
+vec3 display_ink(vec3 c) {
+    return OUTPUT_IS_SRGB ? c : mix(c*12.92, 1.055*pow(max(c, vec3(0.0)), vec3(1.0/2.4))-0.055, step(vec3(0.0031308), c));
+}
+// The rock of the portal island: black glass with violet seams.
+uniform float cursed=0.;
+// Rock of one pit. 1 gold in quartz, 2 pale sawn stone, 3 rust red iron; 4 the sooty rock of a nest.
+uniform int ore=0;
+// A great bridge: colour of its quarry, course.xy the way it runs, z the height
+// of one course, w switches it on. Paint 8 are its walls, laid in courses.
+uniform vec3 quarry=vec3(.45);
+uniform vec4 course=vec4(1.,0.,.34,0.);
+float mason(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
+varying vec3 site;
+varying vec3 face;
+#include "res://scenes/coop/relief.gdshaderinc"
+void vertex(){
+    site=VERTEX;
+    // Water line, moss and caps count from the ground at their feet.
+    vec3 at=(MODEL_MATRIX*vec4(VERTEX,1.)).xyz;
+    site.y-=lr_rise(at.xz)-MODEL_MATRIX[3].y;
+    face=NORMAL;
+}
+void fragment(){
+    // Walls of a bridge are plain stone, everything else keeps its number.
+    // A face may join a wall and a carved piece, so the border lies halfway.
+    bool wall=course.w>.5 && course.w<1.5 && UV2.y>4.5;
+    float kind=wall?0.:UV2.y;
+    vec3 flat_n=normalize(face);
+    float edge=UV.x;
+    float worn=1.-smoothstep(.0,.032,edge);
+    vec3 n=normalize(mix(flat_n,normalize(COLOR.rgb*2.-1.),worn*.72));
+    float key=max(0.,dot(n,normalize(VALLEY_SUN)));
+    // One planar projection per face. The painted strata stay unbroken on it.
+    vec3 across=normalize(cross(abs(flat_n.y)<.9?vec3(0.,1.,0.):vec3(1.,0.,0.),flat_n));
+    vec2 q=vec2(dot(site,across),-dot(site,cross(flat_n,across)))/1.55+COLOR.a*vec2(3.7,5.3);
+    float vein=tide_noise(site.xz*.55+site.y*.3);
+    vec3 stone=display_ink(tide_strata(vein>.52?1:0,q));
+    if(kind>.5){
+        // Statues are round: three planar prints, blended by their normal.
+        vec3 w=pow(abs(flat_n),vec3(5.));w/=w.x+w.y+w.z;
+        stone=display_ink(tide_strata(1,site.zy/1.9)*w.x+tide_strata(1,site.xz/1.9)*w.y+tide_strata(1,site.xy*vec2(1.,-1.)/1.9)*w.z);
+        float pit=tide_noise(site.xy*13.+site.z*11.)*.6+tide_noise(site.zy*29.+site.x*23.)*.4;
+        stone=mix(vec3(dot(stone,vec3(.3,.6,.1))),vec3(.36),.45)*vec3(.98,1.,1.03)*mix(.72,1.12,smoothstep(.25,.6,pit));
+        key=clamp(key*(.62+.85*dot(stone,vec3(.4,.8,.13))),0.,1.);
+    }
+    float grain=dot(stone,vec3(.3,.6,.1));
+    vec3 rock=mix(vec3(.50,.455,.395),vec3(.40,.415,.43),smoothstep(.30,.70,vein));
+    // The plate supplies relief, the island keeps one common stone colour.
+    vec3 ink=mix(stone*1.12,rock*(.34+1.95*grain),.60)*(.74+.52*COLOR.a);
+    if(kind>5.5 && kind<6.5){
+        // Pale stone of the elves, honey in the light and grey green in the hollows.
+        float cloud=tide_noise(site.xy*1.1+site.z*.7),run=tide_noise(vec2((site.x+site.z)*3.1,site.y*.35));
+        ink=mix(vec3(.475,.480,.440),vec3(.665,.640,.560),smoothstep(.25,.75,cloud))*(.60+.95*grain)*mix(.62,1.10,smoothstep(.40,.72,COLOR.a));
+        ink=mix(ink,vec3(.27,.30,.23)*(.6+grain),smoothstep(.55,.80,run)*.45*(1.-smoothstep(.55,.80,COLOR.a)));
+    }
+    float grit=tide_noise(site.xz*9.+site.y*7.);
+    if(course.w>.5){
+        vec3 own_stone=quarry*(.42+1.25*grain)*(.66+.50*COLOR.a)*mix(.90,1.10,vein);
+        ink=mix(ink,own_stone,.86);
+        // Snow lies on the horn.
+        if(ore==6 && quarry.b>.455)ink=mix(ink,vec3(.72,.76,.82)*(.75+.35*grain),smoothstep(.30,.62,flat_n.y+(tide_noise(site.xz*1.9+site.y)-.5)*.5)*smoothstep(1.2,3.2,site.y+tide_noise(site.xz)));
+        if(wall){
+            // Courses are drawn, not modelled: one body, no triangle more.
+            float along=dot(site.xz,course.xy),out_=dot(site.xz,vec2(-course.y,course.x));
+            bool front=abs(dot(flat_n.xz,course.xy))<.72*length(flat_n.xz)+.0001;
+            float level=site.y/course.z,row=floor(level);
+            float run=(front?along:out_)/(course.z*1.75)+.5*mod(row,2.)+.34*mason(vec2(row,3.));
+            float stone_=floor(run),px=max(fwidth(site.y),.002);
+            vec2 rim=vec2(min(fract(run),1.-fract(run))*course.z*1.75,min(fract(level),1.-fract(level))*course.z);
+            float joint=smoothstep(.030+px,.006,min(rim.x,rim.y)+(grit-.5)*.012);
+            float steep=1.-smoothstep(.55,.82,abs(flat_n.y));
+            float far=clamp(1.-px/(course.z*.45),0.,1.);
+            ink*=mix(1.,.82+.36*mason(vec2(stone_,row)),steep*far);
+            ink*=1.-.56*joint*steep*far;
+            // Rain has run down from the deck.
+            float streak=tide_noise(vec2((front?along:out_)*2.3,site.y*.22));
+            ink*=mix(1.,.74,smoothstep(.52,.78,streak)*smoothstep(-5.,-.3,site.y)*steep);
+            ink=mix(ink,vec3(.215,.265,.115)*(.55+1.1*grain),smoothstep(.50,.74,tide_noise(vec2(along*.8,site.y*.9)+out_*.3)+UV2.x*.22-.14)*UV2.x*.80);
+        }
+    }
+    float cap=smoothstep(.42,.86,flat_n.y+(grit-.5)*.5+(tide_noise(site.xz*2.3)-.5)*.7);
+    cap*=UV2.x*smoothstep(-1.25,-.55,site.y);
+    vec3 moss=mix(vec3(.25,.31,.12),vec3(.41,.44,.19),grit)*(.70+.9*grain);
+    ink=mix(ink,moss,min(.90,cap*1.25));
+    if(ore==1){
+        float seam=abs(tide_noise(site.xy*vec2(1.3,2.2)+site.z*1.7)-.5);
+        float quartz=1.-smoothstep(.015,.075,seam);
+        ink=mix(ink,vec3(.70,.66,.58)*(.55+.9*grain),quartz*.75);
+        ink=mix(ink,vec3(.98,.70,.17)*(.55+.95*grain),(1.-smoothstep(.0,.026,seam))*smoothstep(.42,.60,grit));
+    }else if(ore==2){
+        // Saw marks and drill lines on fresh, pale faces.
+        vec3 pale=mix(vec3(.60,.575,.52),vec3(.70,.68,.63),vein)*(.55+.95*grain);
+        float saw=smoothstep(.30,.48,abs(fract(q.y*7.)-.5));
+        ink=mix(ink,pale*(1.-.16*saw),.86*(1.-min(.90,cap*1.25)));
+    }else if(ore==3){
+        float run=tide_noise(vec2(q.x*2.6,q.y*.45));
+        ink=mix(ink,mix(vec3(.225,.150,.130),vec3(.40,.215,.140),smoothstep(.35,.72,run*.7+grit*.3))*(.45+1.35*grain),.80*(1.-min(.6,cap)));
+    }else if(ore==4){
+        ink=mix(ink,vec3(dot(ink,vec3(.3,.6,.1)))*vec3(.62,.54,.55),.78);
+    }
+    else if(ore==5){
+        // Dressed granite of the dwarves: cold, fine, with chisel strokes.
+        vec3 cold=mix(vec3(.335,.350,.375),vec3(.430,.425,.420),vein)*(.50+1.05*grain)*(.62+.62*COLOR.a);
+        // Round bodies have no level face to draw strokes on.
+        float chisel=kind>.5?0.:smoothstep(.28,.50,abs(fract((q.x+q.y*.6)*11.)-.5));
+        ink=mix(ink,cold*(1.-.13*chisel),.88*(1.-min(.90,cap*1.25)));
+        // Hoar on every level edge.
+        ink=mix(ink,vec3(.70,.74,.80),smoothstep(.80,.97,flat_n.y)*smoothstep(.46,.66,tide_noise(site.xz*1.7+site.y))*smoothstep(3.6,6.6,site.y)*.8);
+    }
+    vec3 own=vec3(0.);
+    if(kind>6.5){
+        // Water in a bowl, rings run out from the middle.
+        float ripple=tide_noise(site.xz*5.+vec2(TIME*.35,-TIME*.22))*.6+tide_noise(site.xz*13.-TIME*.4)*.4;
+        if(ore==6){
+            // It falls: long white threads, faster than the eye.
+            float thread=tide_noise(vec2((site.x-site.z)*7.,site.y*1.1+TIME*2.6))*.6+tide_noise(vec2((site.x+site.z)*15.,site.y*2.7+TIME*4.4))*.4;
+            ripple=smoothstep(.25,.75,thread);
+        }
+        ink=mix(ore==6?vec3(.20,.29,.32):vec3(.060,.170,.185),ore==6?vec3(.50,.58,.62):vec3(.23,.42,.42),ripple);
+        own=vec3(.55,.68,.66)*smoothstep(.62,.80,ripple)*.5;
+    }else if(kind>5.5){
+    }else if(kind>4.5){
+        if(ore==6){
+            // Molten rock under a skin that keeps tearing.
+            float skin=tide_noise(site.xz*3.1+TIME*vec2(.10,-.07))*.6+tide_noise(site.xz*8.3-TIME*.13)*.4;
+            ink=mix(vec3(.16,.075,.06),vec3(.62,.18,.05),smoothstep(.35,.60,skin));
+            own=mix(vec3(.75,.16,.02),vec3(1.,.62,.18),smoothstep(.50,.72,skin))*smoothstep(.38,.60,skin);
+        }else{
+        // Moonstone: milky by day, a lamp by night.
+        float dusk=1.-smoothstep(.50,.94,dot(lr_day_tint.rgb,vec3(.27,.60,.13))),depth_=tide_noise(site.xy*4.+site.z*3.);
+        float rim=pow(1.-abs(dot(n,normalize(INV_VIEW_MATRIX[3].xyz-vec3(site.x,site.y,site.z)))),2.);
+        ink=mix(vec3(.30,.50,.48),vec3(.72,.86,.80),clamp(depth_*.7+rim*.5,0.,1.));
+        own=vec3(.45,.95,.80)*(.18+1.5*dusk)*(.75+.25*sin(TIME*.8+site.x*.3+site.z*.2));
+        }
+    }else if(kind>1.5){
+        // Inlays of the great works. Tarnish sits in every hollow, the edges
+        // are rubbed bright: COLOR.a tells how far a place stands out.
+        float proud=smoothstep(.56,.80,COLOR.a),fleck=tide_noise(site.xy*7.+site.z*5.)*.6+tide_noise(site.zy*23.+site.x*19.)*.4;
+        float gleam=pow(max(0.,dot(n,normalize(normalize(VALLEY_SUN)+vec3(0.,.74,.67)))),22.);
+        if(kind<2.5){
+            ink=mix(vec3(.235,.205,.125),vec3(.62,.44,.145),clamp(proud*.75+fleck*.75-.18,0.,1.));
+            ink=mix(ink,vec3(.215,.300,.245),smoothstep(.56,.74,fleck)*(1.-proud)*.55);
+            own=vec3(.85,.66,.30)*gleam*(.15+.45*proud);
+        }else if(kind<3.5){
+            ink=mix(vec3(.165,.165,.175),vec3(.345,.345,.355),clamp(proud*.8+fleck*.5-.10,0.,1.));
+            ink=mix(ink,vec3(.265,.170,.125),smoothstep(.52,.72,fleck)*.55);
+            own=vec3(.40,.42,.46)*gleam*(.12+.40*proud);
+        }else ink=mix(vec3(.175,.130,.095),vec3(.335,.262,.185),clamp(fleck*.9+proud*.3-.1,0.,1.));
+    }
+    // Light catches worn upper edges, clefts and the foot stay in shade.
+    ink*=0.49+.72*key+.15*max(0.,n.y);
+    ink*=1.+worn*(.05+.24*key)*(1.-cap*.6);
+    ink*=mix(.50,1.,smoothstep(.2,.95,UV.y));
+    float drop=smoothstep(-1.75,.0,site.y);
+    ink*=mix(vec3(.62,.72,.82),vec3(1.),drop);
+    // No water line at a bridge over a gorge.
+    if(course.w<.5){
+    float wet=1.-smoothstep(-1.60,-1.28+.12*vein,site.y);
+    ink*=mix(vec3(1.),vec3(.50,.58,.60),wet);
+    float swell=-1.56+.045*sin(TIME*1.15+site.x*.9+site.z*1.3);
+    float foam=1.-smoothstep(.0,.10,abs(site.y-swell)+(tide_noise(site.xz*6.+TIME*.3)-.5)*.07);
+    ink=mix(ink,vec3(.66,.83,.82),foam*.62);
+    if(cursed>0.){
+        float value=dot(ink,vec3(.3,.6,.1));
+        vec3 glass=mix(vec3(.115,.10,.135),vec3(.25,.215,.27),COLOR.a)*(.35+2.3*value);
+        glass+=vec3(.16,.13,.22)*pow(max(0.,dot(n,normalize(VALLEY_SUN+vec3(0.,.74,.67)))),14.);
+        float split=smoothstep(.10,.02,abs(tide_noise(site.xz*1.5+site.y*vec2(1.3,.9))-.5));
+        float glow=split*smoothstep(.42,.72,tide_noise(site.xz*.33+4.))*(.62+.38*sin(TIME*1.15+site.y*2.+site.x*.4));
+        glass=mix(glass,vec3(.74,.27,.98),glow*.85);
+        ink=mix(ink,glass,cursed*(1.-foam*.7));
+    }
+    }
+    ALBEDO=valley_output(valley_grade(ink+own*(kind>4.5?1.:key),key,.35*(1.-UV.y),.012));
+}
+   
