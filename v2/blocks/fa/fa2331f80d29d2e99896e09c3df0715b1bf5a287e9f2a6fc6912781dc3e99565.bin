@@ -1,0 +1,286 @@
+)),seg(p,vec2(-.45,.25),vec2(0.,.75))),min(seg(p,vec2(.45,.25),vec2(0.,.75)),seg(p,vec2(-.35,-.35),vec2(.35,-.35))));}
+    else if(g==2){d=min(min(seg(p,vec2(-.55,.6),vec2(.55,.6)),seg(p,vec2(-.55,.6),vec2(0.,-.75))),min(seg(p,vec2(.55,.6),vec2(0.,-.75)),seg(p,vec2(-.2,.05),vec2(.2,.05))));}
+    else if(g==3){d=min(min(seg(p,vec2(-.6,.4),vec2(-.15,-.6)),seg(p,vec2(.6,.4),vec2(.15,-.6))),min(seg(p,vec2(-.6,.4),vec2(0.,.05)),seg(p,vec2(.6,.4),vec2(0.,.05))));}
+    else if(g==4){d=min(min(seg(p,vec2(-.35,-.75),vec2(-.35,.75)),seg(p,vec2(-.35,.75),vec2(.35,.35))),min(seg(p,vec2(.35,.35),vec2(-.35,0.)),seg(p,vec2(-.35,0.),vec2(.35,-.75))));}
+    else if(g==5){d=min(seg(p,vec2(0.,-.75),vec2(0.,.75)),seg(p,vec2(-.45,.35),vec2(.45,-.35)));}
+    else if(g==6){d=min(min(seg(p,vec2(-.4,-.75),vec2(-.4,.75)),seg(p,vec2(.4,-.75),vec2(.4,.75))),seg(p,vec2(-.4,.4),vec2(.4,-.1)));}
+    else if(g==7){d=min(min(seg(p,vec2(0.,.75),vec2(.5,0.)),seg(p,vec2(.5,0.),vec2(0.,-.75))),min(seg(p,vec2(0.,-.75),vec2(-.5,0.)),seg(p,vec2(-.5,0.),vec2(0.,.75))));}
+    else if(g<11){float r=length(p),a=atan(p.y,p.x);float leaf=abs(r-.42-.24*cos(a*float(g-5)));d=min(leaf*.8,seg(p,vec2(0.,-.8),vec2(0.,.55)));}
+    else if(g==11){float r=length(p),a=atan(p.y,p.x);d=min(abs(r-.34),max(abs(sin(a*4.))*r*.5,abs(r-.62)-.16));}
+    else if(g==12){d=min(min(seg(p,vec2(0.,-.8),vec2(0.,.6)),seg(p,vec2(-.42,.2),vec2(.42,.2))),abs(length(p-vec2(0.,.2))-.30));}
+    else if(g<16){vec2 q=vec2(abs(p.x),p.y);d=min(seg(q,vec2(0.,-.75),vec2(.5,.1)),min(seg(q,vec2(.5,.1),vec2(.28,.75)),seg(q,vec2(0.,float(g-14)*.25),vec2(.3,.3))));}
+    else if(g==16){float r=length(p),a=atan(p.y,p.x);d=min(abs(r-.30),max(abs(sin(a*4.+.6*r))*r*.42,abs(r-.60)-.17));d=min(d,r-.07);}
+    else if(g==17){float r=length(p),a=atan(p.y,p.x);d=min(max(abs(r-.10-.085*(a+3.1416)),r-.70),max(abs(r-.72),-p.y-.15));}
+    else if(g==18){float r=length(p-vec2(0.,-.25));d=min(max(min(abs(r-.72),abs(r-.44)),-p.y-.25),r-.13);d=min(d,seg(p,vec2(-.72,-.52),vec2(.72,-.52)));}
+    else{float a=atan(p.y,p.x),r=length(p);d=abs(r-.12-.10*(a+3.1416));}
+    return d;
+}
+vec4 elite(vec2 p,int kind,float age,float seed,float power,vec4 tone,float t){
+    if(kind==30){ // Rune that burns itself in, embers along its strokes.
+        float n=bn(p*4.+seed*9.),m=bn(p*11.+vec2(seed*5.,-t*.8));
+        float d=sign_of(p*1.12+.05*vec2(n-.5,m-.5),int(tone.a+.5))-.035;
+        float open=smoothstep(0.,.35,age*1.5-(.35*n+.55*(.5-.5*p.y)));
+        float line=smoothstep(.075,.0,d)*(.72+.5*m),core=smoothstep(.030,-.01,d);
+        float halo=exp(-max(d,0.)*8.5)*(1.-smoothstep(.62,1.,length(p)));
+        float f=open*power;
+        return vec4((tone.rgb*(halo*.42+line*.95)+vec3(.95,.85,.70)*core*.55)*f,(line*.55+halo*.10)*f);
+    }
+    if(kind==31){ // Power running outward through the ground in forked veins.
+        float r=length(p);
+        if(r>=1.)return vec4(0.);
+        float a=atan(p.y,p.x);
+        vec2 w=p*3.1+seed*17.;
+        w+=.55*vec2(bn(w*1.3)-.5,bn(w*1.3+7.)-.5);
+        float v=abs(bn(w)-.5),u=abs(bn(w*2.3+3.)-.5);
+        float path=smoothstep(.075,.0,v)+.55*smoothstep(.060,.0,u)*smoothstep(.25,.05,v);
+        float arm=.55+.6*bn(vec2(a*2.2+seed*31.,r*1.6));
+        float front=age*1.12*(.72+.5*arm);
+        float reach=smoothstep(front+.02,front-.16,r);
+        float head=exp(-pow((r-front+.05)*9.,2.));
+        float rim=1.-smoothstep(.70,1.,r+.22*(arm-.6));
+        float f=(path*(.30+1.2*head)+.10*head*arm)*reach*rim*power;
+        return vec4(tone.rgb*f*1.15+vec3(1.,.9,.8)*path*head*rim*reach*.55*power,min(1.,f*.42));
+    }
+    if(kind==32){ // Bat in flight. age is the beat of its wings.
+        float beat=sin(age*6.2832),x=abs(p.x);
+        float lift=beat*x*(.95-.35*x);
+        vec2 q=vec2(x,p.y-lift*.62);
+        float top=.10+.30*pow(max(0.,1.-abs(x-.42)/.42),1.2)*(1.-.35*abs(beat));
+        float scallop=.16*abs(sin(x*10.2))*smoothstep(.10,.25,x);
+        float low=-.20+scallop+.20*x;
+        float wing=smoothstep(0.,.05,top-q.y)*smoothstep(0.,.05,q.y-low)*smoothstep(1.,.93,x);
+        float body=smoothstep(1.,.80,length(vec2(p.x/.13,(p.y-.02)/.30)));
+        float ear=smoothstep(.0,.03,.055-abs(x-.075)-.35*max(0.,p.y-.24))*step(.18,p.y)*step(p.y,.40);
+        float a=max(max(wing,body),ear);
+        if(a<=.01)return vec4(0.);
+        float bone=smoothstep(.030,.0,abs(fract(x*3.1)-.5)*.32)*.35+smoothstep(.06,.0,top-q.y)*.5;
+        vec3 c=mix(vec3(.045,.018,.030),tone.rgb,bone*(.55+.45*q.y))+tone.rgb*.18*smoothstep(.2,-.2,q.y);
+        float eye=smoothstep(.035,.012,length(vec2(x-.045,p.y-.17)));
+        return vec4(c+vec3(1.,.25,.12)*eye,1.)*a*power;
+    }
+    if(kind==33){ // Jet of burning oil, nozzle at -x.
+        float h=.5+.5*p.x;
+        float w=mix(.10,.86,pow(h,.85));
+        float n=bn(vec2(h*5.-t*9.+seed*7.,p.y*2.6/w+seed)),m=bn(vec2(h*11.-t*15.,p.y*5.+n*2.));
+        float y=(p.y+.22*(n-.5)*h)/w;
+        float body=1.-y*y+(m-.5)*.95*h;
+        float a=smoothstep(.0,.45,body)*smoothstep(0.,.03,h)*(1.-smoothstep(.72+.25*m,1.,h));
+        if(a<=.003)return vec4(0.);
+        float heat=clamp(body*.85+.35*(1.-h)-.30*h+.4*(m-.5),0.,1.15);
+        vec3 c=heat_ramp(heat);
+        c=mix(c,vec3(.30,.55,1.),smoothstep(.12,.0,h)*.7);
+        return vec4(c*a,a*mix(.45,.86,smoothstep(.3,.0,heat)))*power;
+    }
+    if(kind==34){ // Lost soul: a face in drifting light, tail towards -y.
+        float y=.5+.5*p.y;
+        float sway=.24*sin(y*5.+seed*20.-t*3.)*(1.-y);
+        vec2 q=vec2(p.x-sway,p.y);
+        float w=.52*smoothstep(-1.,.35,q.y)*sqrt(max(0.,1.-pow(max(0.,(q.y-.30)/.62),2.)));
+        float n=bn(vec2(q.x*5.+seed*9.,q.y*4.+t*2.));
+        float a=smoothstep(0.,.30,w-abs(q.x)+.16*(n-.5));
+        vec2 e=vec2(abs(q.x)-.17,(q.y-.42)*.8);
+        float eyes=smoothstep(.115,.060,length(e)),mouth=smoothstep(.13,.06,length(vec2(q.x,(q.y-.08)*.55)));
+        float dark=max(eyes,mouth);
+        float f=a*(.55+.6*n)*power;
+        vec3 c=mix(tone.rgb*.55,mix(tone.rgb,vec3(1.),.45),smoothstep(-.4,.7,q.y));
+        return vec4(c*f*(1.-dark*.85),f*(.34+.45*dark));
+    }
+    if(kind==35){ // Muzzle flash pointing to +x.
+        float x=max(0.,(p.x+.52)/1.52),r=atan(p.y,x+.05);
+        float edge=smoothstep(1.,.62,-p.x)*smoothstep(1.,.80,p.x)*smoothstep(1.,.62,abs(p.y));
+        float ray=.45+.55*pow(.5+.5*cos(r*9.+seed*20.),2.)+.25*bn(vec2(r*7.,seed*30.));
+        float reach=x/max(.05,ray*(1.-.85*abs(p.y)));
+        float f=pow(max(0.,1.-reach),1.3)*smoothstep(1.,.6,abs(p.y)*1.6-x*.4)*(1.-age);
+        vec2 h=vec2(p.x+.52,p.y)*vec2(p.x<-.52?5.2:1.9,3.2);
+        float heart=exp(-dot(h,h))*(1.-age)*edge;
+        f*=edge*smoothstep(-.75,-.45,p.x);
+        return vec4(mix(vec3(1.,.55,.16),vec3(1.,.96,.82),clamp(f+heart,0.,1.))*(f*1.5+heart)*power,(f*.45+heart*.6)*power);
+    }
+    if(kind==36){ // Bubble: thin skin, bright rim, one glint.
+        float r=length(p);
+        if(r>=1.)return vec4(0.);
+        float rim=smoothstep(.52,.90,r)*(1.-smoothstep(.90,.99,r));
+        float glint=exp(-dot((p-vec2(-.36,.40))*5.,(p-vec2(-.36,.40))*5.))+.4*exp(-dot((p-vec2(.40,-.42))*7.,(p-vec2(.40,-.42))*7.));
+        vec3 c=tone.rgb*(rim*.85+.10)+vec3(.9,1.,1.)*glint;
+        return vec4(c*(1.-smoothstep(.96,1.,r)),rim*.30+.06+glint*.5)*power;
+    }
+    if(kind==37){ // Raking claws: three torn arcs opening along x.
+        float f=0.,g=0.;
+        for(int j=0;j<3;++j){
+            float o=(float(j)-1.)*.42;
+            float y=p.y-o-.28*p.x*p.x+.05*bn(vec2(p.x*6.+seed*9.,float(j)));
+            float at=smoothstep(age*2.6-.35*float(j)*.3-1.05,age*2.6-1.45,p.x)*(1.-abs(p.x)*abs(p.x));
+            float w=.085*max(0.,1.-pow(abs(p.x),1.6));
+            f+=smoothstep(w,w*.35,abs(y))*at;g+=exp(-abs(y)*11.)*at*.35;
+        }
+        float die=1.-smoothstep(.45,1.,age);
+        return vec4((tone.rgb*(f*.9+g)+vec3(1.)*f*f*.45)*die,min(1.,f*.6)*die)*power;
+    }
+    if(kind==38){ // Ash and embers torn off a burning edge, rises along +y.
+        vec2 q=p*vec2(2.2,1.6)+vec2(seed*13.,-t*1.6);
+        float n=bn(q)*.6+bn(q*2.7+seed*5.)*.4;
+        float a=smoothstep(.52,.78,n)*(1.-smoothstep(.35,1.,length(p*vec2(1.,.8))))*power;
+        float hot=smoothstep(.70,.88,n);
+        return vec4(mix(tone.rgb*.4,heat_ramp(.75),hot)*a,a*(1.-.6*hot));
+    }
+    return vec4(0.);
+}
+   U(LŸyŸ9K¨ĞáÔ-áÕó       U(LŸyŸ9K¨ĞáÔ-áÕó       U(LŸyŸ9K¨ĞáÔ-áÕó       U(LŸyŸ9K¨ĞáÔ-áÕó       (¥f€   ğb€   p¸U€   Unknown exception       €¦f€   ğb€   p¸U€    ¥f€   ğb€   p¸U€   bad array new length    Call to placement delete should not happen.     FATAL: Method/function failed.  D:\Legends Returns\ClaudeGrafik\SDK\include\godot_cpp/core/memory.hpp   operator delete Condition "resize(p_init.size()) != 0" is true.         D:\Legends Returns\ClaudeGrafik\SDK\gen\include\godot_cpp/variant/packed_vector2_array.hpp      godot::PackedVector2Array::PackedVector2Array   name    type    ¨¦f€   Ğ€   ­ €   0<€    €   €$€   °$€    §f€   Ğ€   ­ €   0<€   Object  <   #   >   ::  .        §f€   ğïX€   ğïX€   ğïX€   ğïX€   ğïX€   ``€   À€   €$€   °$€   ¨f€   Ğ€   ­ €   `<€   ClassDB          /   a   Á   …          0  `  À  €          0  `  À  €        Y  0  `            43333333²;±;±²…,d!ÊÄä
+br¤_\ı £­ş@”S,&y¨ ˜9Sí8U ĞM½]y* o^ÌêH ?»ë §
+ áé%ä8U Õó€Ü1ª F]rLU )JÀã¤ª  Ğ^ÇTU  ëræø©*  
+9SU  “Çq¨ª
+  rTU  ñ8Nªª  ÈqLUU  ä8¢ªª   ÇTUU   ªª*   3UU   r¨ªª
+   rKUU   ˆªªª   string too long ¸¬f€   ğb€   p¸U€   8­f€   ğb€   p¸U€   ®f€   0b€   p¸U€   :       ®f€   0b€   p¸U€    ¯f€   a€   àş;€   }:€   àû#€   0](€   P](€   generic  ¯f€   a€   ğş;€   ğ}:€   àû#€   0](€   P](€   iostream        iostream stream error    °f€   ğb€   p¸U€   bad cast         !€   €$€   °$€   ğ°f€   Ğ€   ­ €   0<€   RefCounted      °€   €$€   °$€   h²f€   Ğ€   ­ €   0<€   ­ €   ­ €   ­ €   ­ €   ­ €   `X€   `X€   €X€   Node    :       p!€   €$€   °$€   ²f€   Ğ€   ­ €   0<€   ­ €   €X€   ­ €   ­ €   Resource        €€   €$€   °$€    ³f€   Ğ€   ­ €   0<€   ­ €   €X€   ­ €   ­ €   Image   À"€   €$€   °$€   ¸³f€   Ğ€   ­ €   0<€   ­ €   €X€   ­ €   ­ €   Texture P"€   €$€   °$€   P´f€   Ğ€   ­ €   0<€   ­ €   €X€   ­ €   ­ €    1X€   P€   P€   P€   P€   Ğ€   Ğ€   Ğ€   ­ €   ­ €   ­ €   Texture2D       P€   €$€   °$€   ˆµf€   Ğ€   ­ €   0<€   ­ €   ­ €   ­ €   ­ €   ­ €   `X€   `X€   €X€   ­ €   CanvasItem      @€   €$€   °$€   ¶f€   Ğ€   ­ €   0<€   ­ €   ­ €   ­ €   ­ €   ­ €   `X€   `X€   €X€   ­ €   Node2D  count   ints    floats  positions   kinds   arts        _enemies        _replica_actors _replica_sprites        _near_bounds    global_position _spawn_replica_enemy    _apply_replica_details  sprite  _replica_start  _replica_target hp  max_hp  source  target  size        render_size speed   swing   phase       attacks altitude        burrow_age  age held_until  frost   flash   recoil  poison      boss_phase      _replica_entering   air kind    king    mother  tint    z_index modulate        gate_span       gate_axis   gate        old_walls   level   work    pos gate_mode       gate_open       old_wall        was_plan        old_plans   flight  start       duration    origin      landing _replica_server_moving  moving  heading facing  gait    id      variant opening worker  earth   breaker       @     p—@     |¥@0   z   z   z   z                 à    €  D  Ì  „    €  Ü  F  ~  X  D  à  ø  ¨  X                ğ?F2Ïkí?Í;f æ?c©®¦â}Ø?        c©®¦â}Ø¿Í;f æ¿F2Ïkí¿      ğ¿F2Ïkí¿Í;f æ¿c©®¦â}Ø¿        c©®¦â}Ø?Í;f æ?F2Ïkí?      ğ?ªLXèz¶ë?      à?              à¿ªLXèz¶ë¿      ğ¿ªLXèz¶ë¿      à¿              à?ªLXèz¶ë?     @Ÿ@     Ü®@     „¬@     §À     $£@     @¯À      à?ƒ“Á}Ğ?#'mOAì¿·LXèz¶ë?$¿HGİèî¿jP$tÒŞ?     u@      t@     Àg@     àe@     àe@      n@     Àr@      t@     Ğv@     x@     `x@     `x@      w@     @u@     ğt@     @u@     à@     °ƒÀ     @À     ø¡@      @      À     Ì À     ˆ“À     °@     ,ª@     à@     °ƒÀ     ø¡@     Ì À     \¢À      Œ@      ŒÀ     ´¤@     P”@     §@  Âõ(\Ú?)\Âõ(Ü?)\Âõ(Ü?®GázŞ?=
+×£p=Ú?q=
+×£pİ?      ìQ¸…ÿ‡À{®Gá²ÀR¸…ëG…@×£p=
+â”@¸…ëQ0¤@®Gázd@     |Å@     vÆ@     6Ğ@     ¤Ï@     Ì°@     è¬@     ÄÀ     úÉ@     dÉÀ     ÆÑ@     È©@     ˆ£@     îËÀ     *Â@     ÒÀ     |Å@     8¨@     ø¡@     ÈÀ     ÆÀ     åĞÀ     èÌÀ     x®@     ¨¦@     åĞÀ     èÌÀ     ¶ÌÀ     uÒÀ     ¥@     p—@     *Â@     îËÀ     XË@     ßÑÀ     x®@     p§@     šĞ@      ™@     ˆÓ@      ¬@     p§@     °@     åĞÀ     ø¡À     oÓÀ     x®À     p§@     h @     x®À     0ÑÀ     àµÀ     ÓÓÀ     ø¡@     à•@     ˆ³@     Ñ@     œ¸@     ÓÓ@     ø¡@     p—@     XË@     ßÑÀ     ÆÑ@     0ÑÀ     0¡@     0‘@     ÀbÀ     Ò@      ŒÀ     ×@     P„@     È©@     rÏÀ     bÁÀ     ÖÀ     \ÂÀ     @@     š@     ÖÏ@     òÂÀ     ¨Ö@     ÀÀ      Œ@     X«@     {Ñ@     @¿@     vÖ@     *Â@     @@     h @     p—@     ÙÒÀ     p§@     >×À     à…@     ¨¦@     uÒÀ     È©@     ×À     ø±@     @@     °@     ´ÄÀ     0Ñ@     åĞÀ     Ñ@     Àr@     ø¡@     È@     {Ñ@     ´Ä@     óÖ@     Àr@     š@     ÌÀÀ     ‚Ô@     ˆ“@     Ä@     æÔ@     °@     iÔ@     ì³À     h@     ÿÔ@     ÄÀ      Œ@     ÍÔÀ     ¾@     @@     È©@     æÔÀ     h@     ÄÀ     iÔÀ     ø‘@     ÀÀ     1ÕÀ      ‰@     ´Ô@     úÉ@     ø‘@     ÿÔÀ     ”ÁÀ     Š@      ŒÀ     cÕ@     Š@     iÔ@     ÔÀ     0‘@     iÔÀ     bÑ@     À’@     7ÔÀ     =ÓÀ     @@     <š@     `’À     @x@     ¤–@     À¤À     @†@     @vÀ     ŒŸ@     –@     €À      ›À     v À     @     è…@     ô‘À      @     @†@     À¤À     à@     ¨ƒÀ     ¡@     ¨‰@     ˆ“À     ê @     €nÀ     Ê¥À     P¥À     œ˜À     Py@     è…À     ¡À     ¨‰@     ì@     ™@     ¨†@     "¥À     Æ§À     x‰À     X†@     ÀwÀ     z@     x¢@     ´¡@     „À      œÀ     Â À     œ¨À             rÏ@     âÍ@     âÍÀ     ¤Ï@      ŒÀ     ®À     ¨¦@     ì£À     ø¡À     È©@     X«@     \¢@     P„À     Ü®@     ª@     p—@     dÉ@     jÈ@     6Ğ@     ÜÎ@     oÓ@     0Ñ@     ´´@     \²@     P¤@     jÈÀ     ÈÉ@     ÜÎÀ     OĞ@     şĞÀ     ÓÓ@     ´´@     x®@     °@     dÉÀ     jÈÀ     ÏÀ     ÜÎÀ     ÔÀ     ÍÀ     ´´@     x®@     š@     jÈ@     ÈÉÀ     Ï@     rÏÀ     ¤Ï@     ÓÓÀ     ´´@     °@     h @     0Ñ@      ¬À     ÓÓ@     ˆ³À     ´Ô@     šÀ     °@     ø¡@     P”@     {ÑÀ     ª@     ºÓÀ     °@     ‚ÔÀ      ¹@     È©@     h @     @@     \²@     ßÑ@      ©@     Ô@     °½@     ÍÔ@     è¬@     h @      Œ@     Ì°À     ßÑÀ     ˆ£À     ÔÀ      ¼À     ÍÔÀ     X«@     0¡@      ‰@     àµ@     *ÒÀ     È¹@     ´ÔÀ     À²@     cÕÀ     P¤@     0‘@     à…@     *Ò@     ÌÀ@     7Ô@      ¼@     JÕ@     $Ã@     ˆ£@     à•@      ‰@    €¹Ñ@      Œ@     VÓ@     ø¡@     óÖ@     0‘@      i@     @€@     0‘@     IÑ@     Ô·@     ¡Ó@     P´@     ×@     œ¸@     Àg@     €@     P”@     JÅ@     šĞ@     VÃ@     VÓ@     2É@     ×@     €k@      „@     p—@     p—@     {Ñ@     À‚À     ¡Ó@     0‘@     ×@     €k@     @…@     °@     ôºÀ     ÌĞ@     *ÂÀ     oÓ@     X»À     ×@     Àg@     @€@     À’@     ÑÀ     ÀÂ@     ¡ÓÀ     ”Á@     ×À     Æ@     @j@     À‚@     š@     ­ÑÀ      ŒÀ     oÓÀ     ¥À     ×À     P”À     @j@     `ƒ@     p—@     ĞÀ     6ÀÀ     ºÓÀ     ¼»À     ×À     ºÃÀ     €k@     à…@     š@     ÂÀ     ³ĞÀ     ÚÆÀ     $ÓÀ     ºÃÀ     ×À      i@     €@     P”@     P”@     {ÑÀ     ˆ£@     ºÓÀ      Œ@     ×À      i@     À‚@     p—@     VÃ@     OĞÀ     ÆÁ@     oÓÀ     ÚÆ@     ×À      i@     €@     à•@     şĞ@     ÆÁÀ     ¡Ó@     JÅÀ     ×@     øÁÀ     @j@     P„@      ™@     cÕ@     ˆ³@     @€@     Õ@     „¼À     àz@     JÕÀ     ,º@     €@     1ÕÀ     ´´À     `}@     ÎÈ@     |Õ@     @€@     @¯À     •Õ@     àz@     ·@     |ÕÀ     @@     X»À     •ÕÀ     €@     JÕ@     ¨Æ@     àz@     |ÕÀ     ¢Ç@     `x@     @     ¼›@     @x@     ¤–À     ø¢À     ,”@     pœ@     ˆÀ     àzÀ     t–@     0¡À     È™À     à@     °ƒÀ     à…À     ˆ£@      @     Ì À     °À     xÀ     ˆ“@     È©@     €@     p‚@     hÀ     |¥À     x@     Ì @      À     X›@     p—@     œ¨À     0‘@     h @     $³@     X»@     \Â@     Ç@     Î@                                     ¨–@     p—À     °@                                     à…À     °£@     ŠÀ                ®Gáz®×?š™™™™™Ù?=
+×£p=Ú?…ëQ¸…Û?R¸…ëQØ?R¸…ëQØ?ffffffÖ?®Gáz®×?             Õ@     ÍÔ@     ¡Ó@     æÔ@     cÕ@     àÕ@     ÇÕ@     àÕ@     øÁ@     PÔ@     @€@     P¤À     |Õ@     àz@     ÿÔ@     ôº@     `}@     ªÎÀ     ¤Ï@     @z@     •ÕÀ     °½À      |@à!€   €$€   °$€   °¶f€   Ğ€   ­ €   0<€   ­ €   ­ €   ­ €   ­ €   ­ €   `X€   `X€   €X€   ­ €   Sprite2D        server_simulation       _replica_from   _replica_to     _near_indices   _replica_cycles animation_bounds    _clock      _replica_pose_wait  flip_h      _crawl_out      _slam_pose      _strike_pose    _lift   _pose   _walk   slam_at rig     direction   frame       substep stride  step_length     extended    art owner   on_site workplace   shaft       _walk_line_rest is_step_walkable    step        maneuver_used   economy _camera_units   _replica_movers _replica_cutters        player_id       animation_clock activity    wood        deposit present_work_contact    farm    `€   €$€   °$€   P·f€   Ğ€   ­ €   0<€   ­ €   ­ €   ­ €   ­ €   ­ €   `X€   `X€   €X€   ­ €   Marker2D    marker  amount      resource        position    risky   stone   gold    iron        depleted        P€   ­ €   °$€   ğ·f€   °$€   ­ €   0<€   L   R   R   e   p   l   i   c   a   K   e   r   n   e   l       flight_clock    blend   projection  actors      troop_motion    hits    ranged  skip    radius  enemies samples cells   local_splash    delta   game    advance_local_strikes   group_armies    result  ids     select_army half        project active  first   advance_bound_routes    advance_routes  walk_grace  wave        animate_sprites animate_near    live    entities        containers  rows        apply_unit_rows palette dots    marker_batch    visible allies  player  scale   center  army_markers    steps   to  from    arena       terrain_line    checksum    tick    batch       entries actions write_commands  body    read_commands   strides base    fresh   restore_unit_rows   sync        index_unit_rows prepare_unit_rows       troop_hash_rows keys    stage_unit_ids  scratch health  plans   sites   units   view_hash_rows  max_move        previous_clock  keep    bounds  old     reconcile_units layout  amounts deposits        resource_rows   feedback        motion_only     receive_visible_horde   receive_horde   pending_hits    width   defences    labels      buildings       combat_groups   remember        arena_contacts  slot    camera  columns sprites arena_markers   authoritative   arena_hash_rows last    replica_hash_part       explored        coverage    after   before      vision_delta    checked compare present old_index       old_floats      old_ints        inspect apply_motion    partition   local   weight      interpolate     hit_serial      seen_hit        P€   ­ €   °$€   €¸f€   °$€   ­ €   €Z€   L   R   T   e   a   m   V   i   s   i   o   n       point       add_source      rebuild visible_at      explored_at     get_cells       get_explored    get_revision    revision        P€   ­ €   °$€   ¹f€   °$€   ­ €   PF€   L   R   F   o   g   M   a   s   k       clear   scouted unknown restore current mask    paint   P€   ­ €   °$€    ¹f€   °$€   ­ €   àS€   L   R   P   v   P   T   a   r   g   e   t   i   n   g       fight   pick        position_of     is_airborne     air_shift   scan    layers  reach       nearest open_gate   field   tower       P€   ­ €   °$€   0ºf€   °$€   ­ €   ğT€   L   R   P   v   P   V   i   e   w       cell_size       removed plants  base_count  fields  sight   shafts      hostiles    input       filter_units    mend_at P€   ­ €   °$€   Àºf€   °$€   ­ €   0<€   L   R   S   e   t   t   l   e   m   e   n   t   P   a   t   h   s       owners  doors   door_pairs      mountain        obstacles   route       clearance       _deposit_cell   _deposit_cells  P€   ­ €   °$€   P»f€   °$€   ­ €   `_€           L   R   W   o   o   d   l   a   n   d   C   o   v   e   r       foot    tile    widths  tree_max    cell        configure       invalidate  roots       P€   ­ €   °$€   à»f€   °$€   ­ €   0C€   L   R   D   r   a   w   Q   u   e   u   e       teams   team    screen  sky_view    view        collect output  bodies  clip    items   screen_items    events  visible_effects trees   finish  height  exit_point  chain   air_to      air_from        P€   ­ €   °$€   p¼f€   °$€   ­ €   ÀK€   L   R   H   u   d   S   t   a   t   s       combat  clock       recruits        selected        summarize   squads  counts  limit   slowed      has_worker      tactics ready   Ğ€   €$€   °$€   ğ´f€   Ğ€   ­ €   0<€   ­ €   €X€   ­ €   ­ €   MultiMesh       ffæ>  @?  €?ìQ8?  €?  €?{®>®G!?R¸^?®Gá>R¸?=
+W?        Âõ=R¸?    ìQ¸>ö(\?333?ÍÌ?  €?  €?  €?Shader  ShaderMaterial  MultiMeshInstance3D code    shader      render_priority mesh    multimesh       material_override       cast_shadow     RainStreaks     QuadMesh        RainSplashes    PlaneMesh               
+shader_type spatial;
+render_mode unshaded,cull_disabled,depth_draw_never,depth_test_disabled,shadows_disabled;
+#include "res://scenes/coop/daytime.gdshaderinc"
+varying float glow;
+float rh(float n){return fract(sin(n*12.9898+4.1)*43758.547);}
+void vertex(){
+    float id=float(INSTANCE_ID);
+    float half_w=1./PROJECTION_MATRIX[0][0],half_h=1./abs(PROJECTION_MATRIX[1][1]);
+    // The volume is fixed in the world and wraps around the view.
+    float span=pow(2.,ceil(log2(half_w*2.3)));
+    vec3 side=INV_VIEW_MATRIX[0].xyz,up=INV_VIEW_MATRIX[1].xyz;
+    vec2 cam=vec2(dot(INV_VIEW_MATRIX[3].xyz,side),dot(INV_VIEW_MATRIX[3].xyz,up));
+    if(PROJECTION_MATRIX[3][3]<.5)cam/=max(1.,lr_lens_eye.w);
+    float near_=.65+.7*rh(id+7.);
+    float t=mod(TIME,2048.);
+    vec2 way=vec2(.16+.40*lr_sky.z,-1.);
+    vec2 p=vec2(rh(id),rh(id+31.))*span+way*t*span*(floor(near_*3.)+1.)*.34-cam;
+    p=mod(p,span)-span*.5;
+    float len=half_h*(.050+.050*near_)*(.8+.4*lr_sky.y);
+    float wide=half_w/960.*(.55+.55*near_);
+    vec2 d=normalize(way);
+    p+=d*VERTEX.y*len+vec2(-d.y,d.x)*VERTEX.x*wide*2.;
+    glow=(.45+.55*near_)*step(rh(id+63.),lr_sky.y);
+    if(glow<.01)p=vec2(9999.);
+    POSITION=vec4(p/vec2(half_w,half_h),0.,1.);
+    UV=VERTEX.xy+.5;
+}
+void fragment(){
+    vec3 c=lr_day(vec3(.76,.84,.94),1000.,.35);
+    ALBEDO=OUTPUT_IS_SRGB?c:pow(c,vec3(2.2));
+    ALPHA=glow*.50*smoothstep(0.,.8,1.-UV.y)*(1.-smoothstep(.92,1.,1.-UV.y))*smoothstep(0.,.35,.5-abs(UV.x-.5));
+}
+             
+shader_type spatial;
+render_mode unshaded,cull_disabled,depth_draw_never,shadows_disabled;
+#include "res://scenes/coop/daytime.gdshaderinc"
+varying vec3 ring;
+#include "res://scenes/coop/relief.gdshaderinc"
+float rh(float n){return fract(sin(n*12.9898+4.1)*43758.547);}
+void vertex(){
+    float id=float(INSTANCE_ID);
+    float half_w=1./PROJECTION_MATRIX[0][0];
+    // An open lens knows only its angle. The width counts at the focus.
+    if(PROJECTION_MATRIX[3][3]<.5)half_w*=max(1.,lr_lens_eye.w);
+    float t=mod(TIME,1024.)*(1.7+.9*rh(id+3.))+rh(id+11.);
+    float turn=floor(t),age=t-turn;
+    float span=pow(2.,ceil(log2(half_w*2.6)));
+    vec3 eye=INV_VIEW_MATRIX[3].xyz,dir=-INV_VIEW_MATRIX[2].xyz;
+    vec2 mid=lr_lens_slope.w>.5?(eye+dir*lr_lens_eye.w).xz:(eye+dir*(eye.y/max(.05,-dir.y))).xz;
+    vec2 p=vec2(rh(id+turn*1.37),rh(id*1.7+turn*2.11+5.))*span;
+    p=mid+mod(p-mid,span)-span*.5;
+    float r=(.05+.15*age);
+    float show=step(rh(id+63.),lr_sky.y)*(1.-smoothstep(8.,17.,half_w));
+    // No visible rim: the splashes thin out around the middle.
+    show*=1.-smoothstep(.34,.49,length(p-mid)/span);
+    ring=vec3(VERTEX.xz*2.,age);
+    ring.z=show<.01?2.:age;
+    VERTEX=vec3(p.x,.045+lr_rise(p),p.y)+vec3(VERTEX.x,0.,VERTEX.z)*r*2.*step(.01,show);
+    COLOR.a=show;
+}
+void fragment(){
+    float r=length(ring.xy);
+    float line=1.-smoothstep(0.,.26,abs(r-.70));
+    float core=(1.-smoothstep(0.,.35,r))*(1.-smoothstep(.0,.35,ring.z));
+    vec3 c=lr_day(vec3(.80,.88,.95),1000.,.25);
+    ALBEDO=OUTPUT_IS_SRGB?c:pow(c,vec3(2.2));
+    ALPHA=clamp((line*.42*(1.-ring.z)+core*.5)*COLOR.a,0.,1.);
+}
+     0€   €$€   °$€    ½f€   Ğ€   ­ €    <€   Engine  o`€   o`€   o`€    o`€   Morgen  Mittag  Abend   Nacht                   ¤p=?¤p=?®Ga?¤p=?¦›D<ÍÌ¬?=
+×>   ?      N@…k?…k?ìQx?ÍÌL?ôıÔ<  €?   ?ÍÌ?      t@Ház?ìQx?ìQx?®Ga?
+×£<  €?Ãõ(?=
+×>     @€@®‡?
+×ƒ?š™y?®‡?      €?  €?         ÀŒ@®‡?
+×ƒ?=
+w?®‡?      €?  €?         @@ÍÌŒ?ö(\?
+×#?  €?    ÍÌŒ?33s?
+×#=     €‘@=
+W?Â5?×£0?ö(\?oƒ;ff¦?ÍÌL?)\>     h•@Ãõ(?š™?×£0?®G?o<ÍÌÌ?Ãõ(?
+×#>     —@=
+×>\?  @?áz?ôıT<   @ÍÌ?ìQ¸=     èœ@=
+×>\?  @?áz?ôıT<   @ÍÌ?)\>      @¤p=?¤p=?®Ga?¤p=?¦›D<ÍÌ¬?=
+×>   ?RenderingServer global_shader_parameter_set lr_sky      lr_day_tint     lr_day_air      MeshInstance3D  subdivide_width subdivide_depth layer   set_shader_parameter    MistHigh        MistLow mist_rest   still       
+shader_type spatial;
+render_mode unshaded,cull_disabled,depth_draw_never,shadows_disabled;
+#include "res://scenes/coop/daytime.gdshaderinc"
+uniform float amount=0.;
+uniform float layer=0.;
+uniform vec4 still=vec4(0.); // place the mist keeps away from
+uniform sampler2D depth_map:hint_depth_texture,repeat_disable,filter_nearest;
+varying vec2 at;
+#include "res://scenes/coop/relief.gdshaderinc"
+float mh(vec2 p){vec3 v=fract(p.xyx*vec3(.1031,.1030,.0973));v+=dot(v,v.yzx+33.33);return fract((v.x+v.y)*v.z);}
+float mn(vec2 p){vec2 a=floor(p),f=fract(p);f=f*f*(3.-2.*f);
+    return mix(mix(mh(a),mh(a+vec2(1.,0.)),f.x),mix(mh(a+vec2(0.,1.)),mh(a+1.),f.x),f.y);}
+varying float stay;
+varying float down;
+// Most of the corners belong to the country, few to the sea around it.
+float spread(float v){float u=abs(v)/1200.;return sign(v)*(u<.88?u*375.:330.+(u-.88)*7250.);}
+void vertex(){
+    VERTEX.xz=vec2(spread(VERTEX.x),spread(VERTEX.z));
+    at=(MODEL_MATRIX*vec4(VERTEX,1.)).xz;
+    float rise=lr_rise(at);
+    // Mist gathers in the low ground, thins on the heights and tears at cliffs.
+    float steep=length(vec2(lr_rise(at+vec2(1.6,0.))-lr_rise(at-vec2(1.6,0.)),lr_rise(at+vec2(0.,1.6))-lr_rise(at-vec2(0.,1.6))))/3.2;
+    stay=mix(1.12,.42,smoothstep(-2.,7.5,rise))*(1.-.86*smoothstep(.30,.95,steep));
+    LR_LIFT(rise);
+    // In the hills the low camera would look along the sheet and see its rim.
+    down=dot(lr_lift_frame,lr_lift_frame)==0.?1.:.70*smoothstep(.16,.52,INV_VIEW_MATRIX[2].y);
+}
+void fragment(){
+    if(down<.01)discard;
+    vec2 p=at+layer*vec2(37.,11.);
+    float t=mod(TIME,3600.);
+    vec2 bend=vec2(mn(p*.045+t*.010),mn(p*.045-t*.008+9.))-.5;
+    float broad=mn(p*.036+bend*1.1+vec2(t*.013,t*.004));
+    float curl=mn(p*.115+bend*2.6-vec2(t*.024,-t*.009));
+    float fine=mn(p*.31+bend*4.+vec2(t*.035,t*.017));
+    float body=broad*.56+curl*.30+fine*.14;
+    float veil=smoothstep(.30,.74,body)*.92+.10;
+    vec3 c=mix(vec3(.63,.69,.76),vec3(.84,.86,.87),smoothstep(.35,.8,body));
+    c=lr_day(c,1000.,.10);
+    ALBEDO=OUTPUT_IS_SRGB?c:pow(max(c,vec3(0.)),vec3(2.2));
+    float open_=still.w>0.?smoothstep(still.w*.45,still.w*1.05,length(at-still.xy)+(broad-.5)*still.w*.5):1.;
+    // Whoever reaches through the sheet fades into it. Open ground lies deeper
+    // than the soft band and keeps its full mist.
+    float z=texture(depth_map,SCREEN_UV).r;
+    vec4 v=INV_PROJECTION_MATRIX*vec4(SCREEN_UV*2.-1.,(OUTPUT_IS_SRGB?z*2.-1.:z),1.);
+    float under=dot(INV_VIEW_MATRIX[0].y*vec3(1.,0.,0.)+INV_VIEW_MATRIX[1].y*vec3(0.,1.,0.)+INV_VIEW_MATRIX[2].y*vec3(0.,0.,1.),VERTEX-v.xyz/v.w);
+    float soft=smoothstep(0.,layer<.5?.38:.75,under);
+    float rim=max(abs(at.x),abs(at.y));
+    ALPHA=clamp(veil*amount*soft*open_*stay*down*smoothstep(1190.,700.,rim)*(OUTPUT_IS_SRGB?1.:.74),0.,.78);
+}
+     P€   ­ €   °$€   ˆ½f€   °$€   ­ €   ĞB€   L   R   D   a   y   t   i   m   e       clan    run_seed    info        seconds shift   weather emblem  rest    title   icon    write   seed    wish    listen  sound   shown   left    night   raid    fog cloud   rain    wind    wet AudioStreamWAV  format  mix_rate    stereo  data        loop_mode       loop_begin      loop_end        =
+×>¸?Ãõ(?ÍÌL>Âõ>…ëQ?q=Š>{.>{®>)\=®Ga=)\>{n?ÍÌL?Ãõ(?R¸?=
+W?Âu?Âu?®Gá>{.>¸>\B>\Â>š™?=
+×>333?ÍÌÌ>333?Âu>
+×£<ÍÌL?…ë>Âu<¸…>ÍÌL>B`e<R¸?¸>¦›D<\B>ÍÌÌ>¦›D<    š™™>ÍÌÌ>   >…ë>R¸>R¸>®G!?¤p½>)\>¤p=?ffæ>\Â=   ?®Gá>¸>    create_from_image       ImageTexture    ˆ`€   À`€   ø`€    €`€   Morgen Â· Nebel liegt Ã¼ber dem Land.
+Danach: Mittag    Mittag Â· Klare Sicht und Sonnenschein.
+Danach: Abend   Abend Â· Es wird dÃ¼ster.
+Danach: Nacht Nacht Â· Laternen und Feuer spenden Licht.
+Danach: Morgen       €€`€   ˆ€`€   ”€`€    €`€   klar    bewÃ¶lkt    Regen       Gewitter        texture text    Tageszeit
+      
+Wetter:        
+Jede Phase dauert 8 Minuten Spielzeit. Tageszeit und Wetter Ã¤ndern Sichtweite und Kampfwerte nicht.   six_realms  pvp         
+In der Nacht ziehen Kreaturen aus freien Nestern gegen die Basen. Eroberte Nester greifen nicht an.    tooltip_text            @‹`€          #       <                    P‹`€          (       F   $                  h‹`€          <       n   7       
+         €‹`€         F       A                     ˜‹`€                Z                     °‹`€         Œ   (   F   2                 À‹`€                A                    Ğ‹`€               <                     à‹`€         <       d   (         -      ğ‹`€                2      
+               Œ`€         #       7                    Œ`€         F       Z   $                 Œ`€         (       K                    8Œ`€                U                     @Œ`€         (       ‚   <           (      PŒ`€               Z                     `Œ`€                Z                     pŒ`€                –   2       
+         €Œ`€                A   "                  Œ`€               U                    ¨Œ`€            (   }   2          "      ÀŒ`€         <   #   -   ,                  ĞŒ`€         A       2                      èŒ`€         Z   <   P   K                øŒ`€            (   P                     `€                K   "                  `€         (   2   x   7                0`€      	   <       7                     @`€      	   #       F                     X`€      	   n   2   K   A                 h`€          2       }   A          "      €`€         P       }   2                ˜`€         2       n   #         (      ¨`€         Z       _   #               ¸`€         (       Œ   A          *      È`€               –   <                Ø`€               }   <                è`€         <   P   _   P                ø`€            (   ‚   <                `€      	   P       s   7                 `€          x   <   æ   ‚   (   (   _      8`€             <     Z       -   <      H`€         d   ´   Ü   F   <   2   d      ``€         ´   (   Ò   Z   F   -   U      x`€         Z   <   ,  x       #   _      ˆ`€         F   P   ,  x       (   U      ˜`€         <   n     x       7   P      ¨`€         ª   ª   ´              F      ¸`€         Z   x   ú   Œ       #   F      Ğ`€      	   È   n   Ò   Œ       #   K      kettenwerfer    wildschweinreiter       blutkriegshaeuptling    mondbogenschuetzin      schattenassassinin      waldwaechter    flammenwerfer   schildbrecher   dampfpanzer     bombenlaeufer   minenleger      schrottmech     musketenschuetze        paladin koenigsgarde    nekromant       blutritter      vampirfuerst    hoellenhund     seelenverschlinger      hoellenkommandant       sumpftroll      speerschleuderer        zweikopftroll   korallenmagier  haikrieger      krakenbeschwoerer       kokosbombardier schimpansenassassine    tempelgorilla   sturmwyvernreiter       mondadlerreiterin       runengyrokopter schrottgleiter  greifenlanzer   blutnachtbestie aschenfluegler  felsgeier       sturmroc
