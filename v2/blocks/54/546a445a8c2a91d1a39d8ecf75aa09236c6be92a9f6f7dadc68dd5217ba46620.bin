@@ -1,0 +1,38 @@
+shader_type spatial;
+render_mode cull_back;
+// The range behind the fortress. Its fine relief lives in a sheet, not in triangles.
+#include "air.gdshaderinc"
+uniform sampler2D relief:filter_linear_mipmap_anisotropic,repeat_disable; // normal xz, open sky
+uniform sampler2D earth:filter_linear_mipmap,repeat_disable; // scree light, gullies dark
+uniform sampler2DArray stuff:repeat_enable,filter_linear_mipmap_anisotropic;
+uniform vec2 snow=vec2(27.,50.);
+varying vec3 wp;
+void vertex(){wp=(MODEL_MATRIX*vec4(VERTEX,1.)).xyz;}
+void fragment(){
+	vec3 r=texture(relief,UV).rgb;
+	vec3 n;n.xz=(r.xy*2.-1.)*1.12;n.y=sqrt(max(.04,1.-dot(n.xz,n.xz)));n=normalize(n);
+	float laid=texture(earth,UV).r,drift=st_fbm(wp.xz*.045),fine=st_noise(wp.xz*.55);
+	vec3 k=pow(abs(n),vec3(3.));k/=k.x+k.y+k.z;
+	vec4 a=texture(stuff,vec3(wp.z*.031,-wp.y*.040,5.))*k.x+texture(stuff,vec3(wp.xz*.031,5.))*k.y+texture(stuff,vec3(wp.x*.031,-wp.y*.040,5.))*k.z;
+	vec4 q=texture(stuff,vec3(wp.zy*vec2(.115,-.115),5.))*k.x+texture(stuff,vec3(wp.xz*.115,5.))*k.y+texture(stuff,vec3(wp.xy*vec2(.115,-.115),5.))*k.z;
+	a.a=clamp(a.a+(q.a-.5)*.7,0.,1.);a.xy=clamp(a.xy+(q.xy-.5)*.7,0.,1.);
+	float bed=st_noise(vec2(wp.y*.23+drift*5.+wp.x*.012,3.));
+	vec3 c=mix(vec3(.105,.108,.122),vec3(.285,.262,.240),smoothstep(.2,.8,bed))*(.22+1.45*a.a);
+	c=mix(c,vec3(.245,.230,.210)*(.6+.6*a.a),smoothstep(.52,.80,laid)*.8);
+	// woods climb to the tree line, meadows above
+	float green=smoothstep(.52,.80,n.y+(drift-.5)*.3)*smoothstep(38.,18.,wp.y+(drift-.5)*22.);
+	vec3 wood=mix(vec3(.022,.040,.022),vec3(.070,.085,.032),smoothstep(.4,.7,drift+.25*fine-.1))*(.55+.9*fine);
+	c=mix(c,wood,green);
+	float white=smoothstep(snow.x,snow.y,wp.y+(drift-.5)*26.+(a.b-.5)*12.)*smoothstep(.42,.66,n.y+(a.b-.5)*.34+(laid-.5)*.5);
+	c=mix(c,vec3(.80,.85,.94)*(.88+.14*a.a),white);
+	c*=mix(.42,1.,smoothstep(.25,.95,r.b));
+	vec2 s=(a.xy*2.-1.)*(1.-.8*white)*(1.-green*.6);
+	n=normalize(n+vec3(s.x,0.,s.y)*.55);
+	NORMAL=normalize((VIEW_MATRIX*vec4(n,0.)).xyz);
+	ALBEDO=c*mix(1.,.7,sky_state.z*(1.-white))*st_cloud(wp.xz*.5);
+	ROUGHNESS=.92;
+	SPECULAR=.25;
+	AO=mix(.4,1.,r.b);
+	AO_LIGHT_AFFECT=.25;
+	FOG=st_air(wp,CAMERA_POSITION_WORLD);
+}

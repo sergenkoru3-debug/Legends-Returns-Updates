@@ -1,0 +1,108 @@
+// Surfaces of the connected country at the height of a boot. The plates come
+// from native/detail.hpp: RG slope, B height, A tone. 0 rock, 1 earth, 2 turf,
+// 3 forest floor, 4 bark. Far away the mipmaps bring every plate to its mean.
+uniform sampler2DArray near_plates : repeat_enable, filter_linear_mipmap_anisotropic;
+// Six soils for every country, in the order of LRLand::Chart: the Six Realms,
+// then the glades of the Silberwald from morning to evening,
+// then the valleys of the Eisenkronen.
+uniform int near_face = 0;
+const vec4 NEAR_TURF[26] = {vec4(0.86, 0.90, 0.98, 0.56), vec4(1.28, 0.98, 0.70, 0.62), vec4(0.92, 1.04, 0.80, 0.22), vec4(1.52, 1.18, 0.56, 0.40), vec4(0.62, 0.82, 0.66, 0.46), vec4(0.98, 1.12, 0.84, 0.26),
+    vec4(1.20, 1.14, 0.62, 0.16), vec4(0.66, 0.92, 0.92, 0.18), vec4(0.92, 0.86, 1.02, 0.22), vec4(0.70, 1.12, 0.62, 0.08), vec4(0.70, 0.84, 0.68, 0.30), vec4(1.34, 0.98, 0.62, 0.22),
+    vec4(0.80, 0.94, 0.90, 0.52), vec4(1.04, 1.00, 0.74, 0.44), vec4(0.70, 0.86, 0.84, 0.58), vec4(1.10, 0.92, 0.68, 0.54), vec4(0.82, 0.98, 0.76, 0.42), vec4(0.76, 0.86, 0.98, 0.62),
+    // The coop country: glade, river, coast, plain, ash, plateau, alpine, valley.
+    vec4(0.86, 1.10, 0.66, 0.14), vec4(0.94, 1.10, 0.82, 0.22), vec4(1.22, 1.12, 0.74, 0.30), vec4(1.46, 1.18, 0.58, 0.34), vec4(0.50, 0.46, 0.46, 0.92), vec4(1.16, 0.98, 0.70, 0.52), vec4(0.78, 0.90, 0.92, 0.56), vec4(0.70, 0.94, 0.76, 0.20)};
+const vec4 NEAR_BARE[26] = {vec4(0.43, 0.43, 0.42, 1.0), vec4(0.55, 0.37, 0.24, 0.6), vec4(0.27, 0.23, 0.15, 0.1), vec4(0.66, 0.52, 0.25, 0.0), vec4(0.17, 0.19, 0.10, 0.1), vec4(0.55, 0.49, 0.36, 0.3),
+    vec4(0.44, 0.38, 0.20, 0.1), vec4(0.30, 0.35, 0.36, 0.3), vec4(0.31, 0.27, 0.34, 0.2), vec4(0.22, 0.25, 0.13, 0.1), vec4(0.23, 0.25, 0.18, 0.2), vec4(0.45, 0.29, 0.17, 0.2),
+    vec4(0.38, 0.40, 0.43, 1.0), vec4(0.43, 0.39, 0.34, 0.8), vec4(0.31, 0.34, 0.39, 1.0), vec4(0.45, 0.35, 0.28, 0.8), vec4(0.35, 0.37, 0.35, 0.9), vec4(0.41, 0.42, 0.47, 1.0),
+    vec4(0.27, 0.25, 0.14, 0.1), vec4(0.50, 0.45, 0.33, 0.3), vec4(0.72, 0.62, 0.42, 0.2), vec4(0.62, 0.49, 0.25, 0.1), vec4(0.17, 0.15, 0.155, 1.0), vec4(0.53, 0.39, 0.27, 0.8), vec4(0.41, 0.43, 0.46, 1.0), vec4(0.29, 0.27, 0.19, 0.3)};
+const vec2 NEAR_SPOKE[14] = {vec2(1.0, 0.0), vec2(0.5, 0.8660254), vec2(-0.5, 0.8660254), vec2(-1.0, 0.0), vec2(-0.5, -0.8660254), vec2(0.5, -0.8660254),
+    vec2(1.0, 0.0), vec2(0.7071068, 0.7071068), vec2(0.0, 1.0), vec2(-0.7071068, 0.7071068), vec2(-1.0, 0.0), vec2(-0.7071068, -0.7071068), vec2(0.0, -1.0), vec2(0.7071068, -0.7071068)};
+// Weight of start k, the coop country has eight of them.
+float near_part(vec2 to, int k, float sharp) {
+    return pow(max(0.0, dot(to, NEAR_SPOKE[near_face == 3 ? k + 6 : k])), near_face == 3 ? sharp * 1.9 : sharp);
+}
+vec4 near_plate(float layer, vec2 uv) {
+    vec4 c = texture(near_plates, vec3(uv, layer));
+    c.xy = c.xy * 2.0 - 1.0;
+    return c;
+}
+// Two turned samples of one plate, changed in patches, hide the repeat.
+vec4 near_field(float layer, vec2 at, float size, float choice) {
+    vec4 a = near_plate(layer, at / size);
+    vec4 b = near_plate(layer, vec2(at.y, -at.x) / (size * 1.13) + 0.37);
+    b.xy = vec2(-b.y, b.x);
+    // The higher surface wins, so no blade fades into another.
+    float w = smoothstep(0.35, 0.65, choice + (b.b - a.b) * 0.5);
+    return mix(a, b, w);
+}
+// Light on a slope relative to level ground.
+float near_key(vec2 slope, float force) {
+    vec3 n = normalize(vec3(slope.x * force, sqrt(max(0.05, 1.0 - dot(slope, slope))), slope.y * force));
+    return max(0.0, dot(n, normalize(VALLEY_SUN))) / normalize(VALLEY_SUN).y;
+}
+// Tint of the realm's stone at a place on the map, one is neutral.
+vec3 near_tint(vec2 world_) {
+    vec2 q = world_ + (vec2(lr_soil_swell(world_ / 2100.0 + 3.0), lr_soil_swell(world_ / 2100.0 + 41.0)) - 0.5) * 3000.0;
+    vec3 sum = vec3(0.0);
+    float heavy = 0.0001;
+    int many = near_face == 3 ? 8 : 6;
+    for (int k = 0; k < many; k++) {
+        float w = near_part(normalize(q + 0.001), k, 24.0);
+        sum += NEAR_BARE[k + 6 * near_face].rgb * w;
+        heavy += w;
+    }
+    sum /= heavy;
+    sum = clamp(sum / max(0.05, dot(sum, vec3(0.3, 0.6, 0.1))), vec3(0.6), vec3(1.5));
+    return mix(vec3(1.0), sum, 0.42 * smoothstep(3800.0, 8200.0, length(q)));
+}
+// Weathered stone on all three planes. turned returns the finer normal,
+// value the painted tone around one half.
+vec3 near_rock(vec3 at, vec3 shift, vec3 n, vec3 tint, float force, out vec3 turned, out float value) {
+    vec3 on = at + shift;
+    vec3 plane = pow(abs(n), vec3(5.0));
+    plane /= plane.x + plane.y + plane.z;
+    vec3 slope = vec3(0.0);
+    float tone = 0.0;
+    float high = 0.0;
+    // The coarse plate gives beds and blocks, the fine one the broken surface.
+    for (int k = 0; k < 2; k++) {
+        float size = k == 0 ? 6.7 : 1.75;
+        float part = k == 0 ? 0.50 : 0.50;
+        float hard = k == 0 ? 0.75 : 0.95;
+        if (plane.x > 0.02) {
+            vec4 c = near_plate(0.0, vec2(on.z, -on.y) / size + 0.13);
+            slope += vec3(0.0, -c.y, c.x) * plane.x * hard;
+            tone += c.a * plane.x * part;
+            high += c.b * plane.x * part;
+        }
+        if (plane.y > 0.02) {
+            vec4 c = near_plate(0.0, on.xz / size + 0.57);
+            slope += vec3(c.x, 0.0, c.y) * plane.y * hard;
+            tone += c.a * plane.y * part;
+            high += c.b * plane.y * part;
+        }
+        if (plane.z > 0.02) {
+            vec4 c = near_plate(0.0, vec2(on.x, -on.y) / size + 0.31);
+            slope += vec3(c.x, -c.y, 0.0) * plane.z * hard;
+            tone += c.a * plane.z * part;
+            high += c.b * plane.z * part;
+        }
+    }
+    turned = normalize(n + slope * force);
+    value = tone;
+    float vein = tide_noise(at.xz * 0.31 + at.y * 0.27);
+    vec3 warm = mix(vec3(0.470, 0.430, 0.375), vec3(0.385, 0.400, 0.415), smoothstep(0.30, 0.70, vein)) * tint;
+    vec3 ink = warm * (0.36 + 1.22 * tone);
+    ink *= mix(0.52, 1.0, smoothstep(0.16, 0.46, high));
+    // Rust and lichen keep the grey alive.
+    float rust = smoothstep(0.52, 0.74, tide_noise(at.xz * 0.9 + at.y * vec2(0.7, 0.3) + 7.0));
+    ink = mix(ink, ink * vec3(1.18, 0.98, 0.78), rust * 0.55);
+    float lichen = smoothstep(0.60, 0.72, tone) * smoothstep(0.45, 0.65, tide_noise(at.xz * 1.7 + at.y));
+    return mix(ink, vec3(0.47, 0.48, 0.38) * (0.55 + 0.8 * tone), lichen * 0.45);
+}
+// Moss, turf and snow settle on whatever is level enough.
+vec3 near_snow(vec3 at, float key, float tone) {
+    float fine = tide_noise(at.xz * 3.1) * 0.6 + tide_noise(at.xz * 8.7) * 0.4;
+    vec3 ink = mix(vec3(0.44, 0.51, 0.62), vec3(0.580, 0.602, 0.632), smoothstep(0.25, 0.95, key));
+    return ink * (0.90 + 0.12 * fine + 0.06 * tone);
+}

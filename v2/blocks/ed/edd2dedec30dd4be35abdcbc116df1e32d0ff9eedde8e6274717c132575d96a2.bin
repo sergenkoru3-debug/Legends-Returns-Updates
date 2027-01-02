@@ -1,0 +1,52 @@
+shader_type spatial;
+render_mode cull_disabled, unshaded;
+#include "res://scenes/coop/relief.gdshaderinc"
+#include "res://scenes/coop/daytime.gdshaderinc"
+uniform sampler2D coords : filter_nearest,repeat_disable;
+uniform sampler2D skin : filter_linear_mipmap,repeat_enable;
+varying float flash;
+varying vec3 world_n;
+
+mat4 joint(int k, int row) {
+ int u=3*k;
+ return mat4(texelFetch(coords,ivec2(u,row),0),
+ texelFetch(coords,ivec2(u+1,row),0),
+ texelFetch(coords,ivec2(u+2,row),0),vec4(0.,0.,0.,1.));
+}
+mat4 sample_clip(int k,float phase,int first) {
+ float f=fract(phase)*24.;
+ int frame=int(f);
+ return joint(k,first+frame)*(1.-fract(f))+joint(k,first+(frame+1)%24)*fract(f);
+}
+varying float dusk;
+void vertex(){
+ vec3 state=INSTANCE_CUSTOM.xyz;
+ flash=INSTANCE_CUSTOM.w;
+ vec4 w=CUSTOM1/max(dot(CUSTOM1,vec4(1.)),.001);
+ ivec4 ids=ivec4(round(CUSTOM0*255.));
+ mat4 pose=mat4(0.);
+ for(int j=0;j<4;j++){
+  if(w[j]>0.){
+   if(state.z>0.){pose+=sample_clip(ids[j],state.x,state.x>=1.?48:0)*(state.z*w[j]);}
+   if(state.z<1.){pose+=sample_clip(ids[j],state.y,24)*((1.-state.z)*w[j]);}
+  }
+ }
+ VERTEX=(vec4(VERTEX,1.)*pose).xyz;
+ NORMAL=normalize((vec4(NORMAL,0.)*pose).xyz);
+ world_n=normalize(mat3(MODEL_MATRIX)*NORMAL);
+    dusk=lr_canopy(MODEL_MATRIX[3].xz);
+    LR_LIFT(lr_rise(MODEL_MATRIX[3].xz));
+}
+void fragment(){
+ vec3 tex=texture(skin,UV).rgb;
+ vec3 tint=mix(tex,pow(max(COLOR.rgb,vec3(0.0)),vec3(0.45455)),COLOR.a);
+ vec3 n=normalize(world_n);
+ vec3 light_dir=normalize(vec3(-0.54,0.9,0.51));
+ vec3 eye=LR_EYE;
+ float shine=pow(max(0.0,dot(n,normalize(eye+light_dir))),22.0);
+ float rim=pow(1.0-clamp(abs(dot(n,eye)),0.0,1.0),3.0);
+ vec3 c=tint*(0.64+0.54*max(0.0,dot(n,light_dir))+0.38*shine)+vec3(0.11,0.13,0.16)*rim;
+ c=c*1.12+vec3(.32,.08,.04)*flash;
+ c=lr_day(c*dusk,INV_VIEW_MATRIX[3].y,.16);
+ ALBEDO=OUTPUT_IS_SRGB?c:pow(c,vec3(2.2));
+}

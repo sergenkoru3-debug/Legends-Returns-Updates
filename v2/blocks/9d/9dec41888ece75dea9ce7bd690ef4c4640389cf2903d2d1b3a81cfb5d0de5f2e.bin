@@ -1,0 +1,1035 @@
+shader_type spatial;
+render_mode unshaded, cull_disabled;
+#include "res://scenes/coop/valley_palette.gdshaderinc"
+#include "res://scenes/coop/valley_light.gdshaderinc"
+#include "res://scenes/coop/coast_paint.gdshaderinc"
+#include "res://scenes/coop/soil.gdshaderinc"
+#include "res://scenes/coop/shine.gdshaderinc"
+#include "res://scenes/coop/blight.gdshaderinc"
+#include "res://scenes/coop/near_ground.gdshaderinc"
+#include "res://scenes/coop/relief.gdshaderinc"
+// The PvE islands carry old floors, heath and flower meadows. 0 leaves the land as it is.
+uniform float lost_world = 0.0;
+
+// The plates arrive linear in the forward renderer. This shader mixes them
+// in display space, exactly like the untagged landscape atlas.
+vec3 display_ink(vec3 c) {
+    return OUTPUT_IS_SRGB ? c : mix(c*12.92, 1.055*pow(max(c, vec3(0.0)), vec3(1.0/2.4))-0.055, step(vec3(0.0031308), c));
+}
+vec3 tide_ink(int index, vec2 coordinates) {
+    return display_ink(tide_paint(index, coordinates));
+}
+
+uniform sampler2D surfaces : filter_linear_mipmap;
+uniform bool moonbreak = false;
+uniform float archipelago_scale = 0.0;
+uniform int surface = 0;
+uniform float span = 590.0;
+uniform bool quarry_dressing = false;
+uniform vec2 quarry_origin = vec2(0.0);
+uniform vec2 keep_origin = vec2(0.0);
+uniform vec2 grove_origin = vec2(0.0);
+uniform bool regional_paint = false;
+uniform float region_phase = 0.0;
+uniform vec3 region_tone = vec3(1.0);
+varying vec2 world;
+varying vec2 sector_local;
+// Islands: canopy above the ground and closeness to the bluff.
+// Water: distance to the nearest bluff, eight units deep.
+uniform sampler2D field_map : filter_linear, repeat_disable, hint_default_black;
+uniform vec4 field_box = vec4(0.0);
+varying vec2 field_at;
+varying vec2 soil_at;
+
+uniform float camera_scale = 1.0;
+// One view from above collects the ground colour for the grass.
+uniform float survey = 0.0;
+// The connected country of the six realms, native/country.hpp. COLOR holds the
+// share of mountain, gorge and lake bed plus baked hollows, UV2 snow and height.
+// field_map then reads canopy, closeness to rock, beaten track, mountain shadow.
+// One on the lakes of the connected country, their bed carries gravel.
+uniform float lake_bed = 0.0;
+uniform bool country = false;
+// Radius of the solid land. No sea is drawn inside, gorges reach far below it.
+uniform float sea_floor = 0.0;
+varying vec4 form;
+varying vec3 form_n;
+varying vec2 ridge_at;
+// Beds of rock run level through the whole country, whatever stands above them.
+varying float bed_at;
+void vertex() {
+    form = COLOR;
+    form_n = NORMAL;
+    ridge_at = UV2;
+    bed_at = VERTEX.y;
+    sky_detail = light_detail(vec2(lr_shown(camera_scale,(MODEL_MATRIX*vec4(VERTEX,1.0)).xyz),0.0));
+    sector_local = UV2;
+    world = UV;
+    soil_at = (MODEL_MATRIX*vec4(VERTEX,1.0)).xz;
+    field_at = field_box.z > 0.0 ? (VERTEX.xz - field_box.xy) / field_box.zw : vec2(-1.0);
+    if (surface == 5) {
+        VERTEX.y += 0.055*sin(world.x*0.003+TIME*0.9)*cos(world.y*0.0025+TIME);
+    }
+}
+
+vec3 tile(int index, vec2 coordinates) {
+    vec2 cell = vec2(float(index % 3), float(index / 3));
+    vec2 uv = abs(fract(coordinates * 0.5) * 2.0 - 1.0);
+    // Use the unmirrored derivatives at seams. Cap the footprint to one 32 px
+    // texel at overview zoom, leaving a gutter inside each 384 px panel.
+    vec2 grid = vec2(3.0, 2.0);
+    vec2 dx = dFdx(coordinates);
+    vec2 dy = dFdy(coordinates);
+    float footprint = max(length(dx), length(dy));
+    float limit = 32.0 / 384.0;
+    float scale = limit / max(limit, footprint);
+    float inset = clamp(footprint, 0.018, limit);
+    vec2 atlas_uv = (cell + clamp(uv, vec2(inset), vec2(1.0 - inset))) / grid;
+    return textureGrad(surfaces, atlas_uv, dx * scale / grid, dy * scale / grid).rgb;
+}
+
+float mist_hash(vec2 seed) {
+    return fract(sin(dot(seed, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+float mist_noise(vec2 coordinate) {
+    vec2 cell = floor(coordinate);
+    vec2 f = smoothstep(vec2(0.0), vec2(1.0), fract(coordinate));
+    return mix(mix(mist_hash(cell), mist_hash(cell + vec2(1.0, 0.0)), f.x),
+        mix(mist_hash(cell + vec2(0.0, 1.0)), mist_hash(cell + vec2(1.0)), f.x), f.y);
+}
+
+// Paint continuous pavers without folding a stone in half at atlas seams.
+vec3 old_pavers(vec2 point) {
+    vec2 slant = mat2(vec2(0.97,0.243),vec2(-0.243,0.97))*point;
+    return mix(display_ink(tide_strata(2,slant/455.0 + vec2(0.12,0.37))),vec3(0.51,0.47,0.39),0.17);
+}
+
+float trail_distance(vec2 point, vec2 a, vec2 b) {
+    vec2 edge = b - a;
+    return length(point - a - edge * clamp(dot(point - a, edge) / max(1.0, dot(edge, edge)), 0.0, 1.0));
+}
+
+// Turf at the scale of a boot. Two rotated plates hide the repeat, and the
+// painted luminance doubles as relief under the shared sun.
+// Mirrored repeats would fold the blades into rings. Repeat straight instead
+// and cross-fade every border into the middle of the same plate.
+vec3 open_plate(int index, vec2 coordinates) {
+    vec2 grid = vec2(3.0, 2.0);
+    vec2 cell = vec2(float(index % 3), float(index / 3));
+    vec2 uv = fract(coordinates);
+    vec2 other = fract(coordinates + 0.5);
+    vec2 dx = dFdx(coordinates);
+    vec2 dy = dFdy(coordinates);
+    float reach = max(length(dx), length(dy));
+    float limit = 24.0 / 384.0;
+    float mip = limit / max(limit, reach);
+    float inset = clamp(reach, 0.014, limit);
+    dx *= mip / grid;
+    dy *= mip / grid;
+    vec2 edge = min(uv, 1.0 - uv);
+    float primary = smoothstep(0.03, 0.24, min(edge.x, edge.y));
+    vec3 plate = textureGrad(tide_materials, (cell + clamp(uv, vec2(inset), vec2(1.0 - inset))) / grid, dx, dy).rgb;
+    vec3 filler = textureGrad(tide_materials, (cell + clamp(other, vec2(inset), vec2(1.0 - inset))) / grid, dx, dy).rgb;
+    return display_ink(mix(filler, plate, primary));
+}
+
+// The ground is seen at a slant. Stretch the plate in depth so the painted
+// tufts stand upright on screen and never turn sideways.
+vec3 turf_plate(vec2 point, float choice) {
+    vec2 a = point / vec2(236.0, 262.0);
+    vec2 b = point / vec2(-283.0, 304.0) + vec2(0.31, 0.62);
+    return mix(open_plate(5, a), open_plate(5, b), choice);
+}
+
+float ridged(vec2 at) {
+    return 1.0 - abs(lr_soil_swell(at) * 2.0 - 1.0);
+}
+// Dry or molten crust. x: distance to the nearest gap, y: number of the plate.
+vec2 crust(vec2 at) {
+    vec2 home = floor(at);
+    vec2 f = fract(at);
+    float near = 9.0;
+    float next = 9.0;
+    float plate = 0.0;
+    for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
+        vec2 n = vec2(float(i), float(j));
+        vec2 seed = vec2(lr_soil_hash(home + n), lr_soil_hash(home + n + 17.3));
+        vec2 d = n + seed * 0.86 + 0.07 - f;
+        float q = dot(d, d);
+        if (q < near) { next = near; near = q; plate = seed.x; }
+        else if (q < next) { next = q; }
+    }
+    return vec2(sqrt(next) - sqrt(near), plate);
+}
+// Loose things lying about: x is one inside a pebble or shell, y its number.
+vec2 strewn(vec2 at, float share, float size) {
+    vec2 home = floor(at);
+    float pick = lr_soil_hash(home + 3.1);
+    vec2 seat = vec2(lr_soil_hash(home + 7.7), lr_soil_hash(home + 13.9)) * 0.6 + 0.2;
+    vec2 d = (fract(at) - seat) * vec2(1.0, 1.25);
+    return vec2(pick < share ? 1.0 - smoothstep(size * 0.72, size, length(d)) : 0.0, pick / max(share, 0.01));
+}
+// Broken wall rock: long beds, split by steep joints into blocks that lean a
+// little each. x tone, y joint, z slope of the block along the wall.
+vec3 fractured(vec2 at, float crisp) {
+    at += (vec2(tide_noise(at * 0.55), tide_noise(at * 0.55 + 23.0)) - 0.5) * vec2(0.55, 0.30)
+        + (vec2(tide_noise(at * 5.1), tide_noise(at * 5.1 + 11.0)) - 0.5) * 0.10;
+    vec2 big = crust(at / vec2(1.55, 0.78));
+    vec2 small = crust(at / vec2(0.46, 0.31) + 7.0);
+    // Joints are hair thin where the rock is tight and gape in a few places.
+    float gape = mix(0.018, 0.10, smoothstep(0.45, 0.8, tide_noise(at * 1.3 + 31.0)));
+    float joint = 1.0 - smoothstep(0.0, max(gape, fwidth(at.x) * 0.9), big.x);
+    float split = (1.0 - smoothstep(0.0, gape * 0.9, small.x)) * crisp * step(0.35, fract(big.y * 7.3));
+    float tone = 0.80 + 0.36 * big.y + (0.20 * small.y - 0.10) * crisp;
+    return vec3(tone, max(joint, split * 0.55), (fract(big.y * 13.7) - 0.5) * 1.1 + (small.y - 0.5) * 0.5 * crisp);
+}
+// Standing water between moss: peat brown and clear at the bank, dark in the
+// middle, with sky on it, duckweed in the quiet corners and water lilies.
+vec3 still_water(vec2 at, float deep, vec3 bed, float crisp) {
+    vec3 ink = mix(mix(vec3(0.225, 0.205, 0.115), bed * 0.62, 0.55), vec3(0.060, 0.115, 0.105), smoothstep(0.0, 0.75, deep));
+    float cloud = lr_soil_swell(at / vec2(118.0, 64.0) + vec2(TIME * 0.018, 3.0)) * 0.7 + lr_soil_swell(at / vec2(41.0, 23.0) + vec2(TIME * 0.03, 9.0)) * 0.3;
+    ink += vec3(0.150, 0.200, 0.205) * smoothstep(0.40, 0.74, cloud) * (0.25 + 0.75 * smoothstep(0.10, 0.55, deep));
+    float ring = sin(at.y * 0.62 + 4.0 * lr_soil_swell(at / vec2(27.0, 16.0)) + TIME * 0.7) * sin(at.x * 0.09 + TIME * 0.25 + 5.0 * lr_soil_swell(at / 39.0));
+    ink += vec3(0.16, 0.19, 0.17) * smoothstep(0.74, 0.98, ring) * smoothstep(0.48, 0.70, cloud) * crisp;
+    float weed = smoothstep(0.55, 0.63, lr_soil_swell(at / 26.0 + 51.0) + 0.16 * (1.0 - smoothstep(0.0, 0.5, deep)) + 0.10 * (lr_soil_swell(at / 3.4) - 0.5));
+    ink = mix(ink, mix(vec3(0.25, 0.33, 0.10), vec3(0.44, 0.54, 0.18), lr_soil_swell(at / 2.6 + 7.0)), weed * mix(0.55, 0.88, crisp));
+    vec2 cell = floor(at / 17.0);
+    float pick = lr_soil_hash(cell + 61.3);
+    vec2 seat = vec2(lr_soil_hash(cell + 5.1), lr_soil_hash(cell + 17.9)) * 0.46 + 0.27;
+    vec2 d = (fract(at / 17.0) - seat) * vec2(1.0, 1.30);
+    float size = mix(0.13, 0.25, fract(pick * 7.7)), far = length(d), turn = pick * 40.0;
+    float notch = smoothstep(0.90, 0.97, dot(d / max(far, 0.001), vec2(cos(turn), sin(turn))));
+    float here = step(pick, 0.34) * smoothstep(0.16, 0.34, deep) * crisp;
+    float shade = 1.0 - smoothstep(size, size * 1.35, length(d - vec2(0.03, 0.05)));
+    float pad = (1.0 - smoothstep(size * 0.88, size, far)) * (1.0 - notch);
+    ink *= 1.0 - 0.45 * shade * here;
+    vec3 leaf = mix(vec3(0.20, 0.34, 0.12), vec3(0.42, 0.52, 0.20), fract(pick * 23.0)) * (0.82 + 0.30 * smoothstep(0.0, size, far)) * (1.0 + 0.25 * dot(d, vec2(-2.0, -2.4)));
+    ink = mix(ink, leaf, pad * here);
+    float bloom = 1.0 - smoothstep(0.045, 0.075, length(d - vec2(size * 0.35, -size * 0.3)));
+    return mix(ink, mix(vec3(0.93, 0.84, 0.86), vec3(0.95, 0.74, 0.28), smoothstep(0.035, 0.0, length(d - vec2(size * 0.35, -size * 0.3)))), bloom * here * step(pick, 0.09));
+}
+// Each people's ground in the painted manner of the meadow. crisp fades
+// what would shimmer from far away.
+vec3 realm_soil(int people, vec2 at, float crisp) {
+    vec2 brush = mat2(vec2(0.8, 0.6), vec2(-0.6, 0.8)) * at;
+    float patches = lr_soil_swell(at / 118.0 + 3.0) * 0.62 + lr_soil_swell(brush / 43.0) * 0.38;
+    float tufts = lr_soil_swell(at / 23.0);
+    vec3 earth_ink = open_plate(3, brush / 214.0);
+    float earth = dot(earth_ink, vec3(0.3, 0.6, 0.1)) / 0.36;
+    float turf = dot(turf_plate(at, 0.35), vec3(0.3, 0.6, 0.1)) / 0.34;
+    if (people == 0) {
+        // Steppe: yellow grass over cracked ochre.
+        vec2 gap = crust(at / 47.0 + (tufts - 0.5) * 0.35);
+        float dry = smoothstep(0.42, 0.62, patches);
+        vec3 crack = mix(vec3(0.27, 0.17, 0.10), vec3(0.59, 0.41, 0.23) * (0.90 + 0.18 * gap.y), smoothstep(0.02, 0.15, gap.x));
+        vec3 bare = mix(vec3(0.55, 0.38, 0.21), crack, crisp * 0.85) * mix(1.0, earth, 0.55);
+        vec3 straw = vec3(0.61, 0.49, 0.24) * mix(1.0, turf, 0.90);
+        vec2 stone = strewn(at / 31.0, 0.16, 0.17);
+        return mix(mix(straw, bare, dry), vec3(0.66, 0.58, 0.47) * (0.75 + 0.4 * stone.y), stone.x * crisp);
+    }
+    if (people == 1) {
+        // Old forest floor: moss and grass, crossed by raised roots.
+        vec2 wind = at + 26.0 * vec2(lr_soil_swell(at / 61.0), lr_soil_swell(at / 57.0 + 9.0));
+        float thick = ridged(wind / vec2(150.0, 118.0));
+        float thin = ridged(wind.yx / vec2(74.0, 96.0) + 5.0);
+        float root = max(smoothstep(0.900, 0.955, thick), smoothstep(0.925, 0.970, thin) * 0.85);
+        float lit = max(smoothstep(0.900, 0.955, ridged((wind + vec2(-3.0, -3.5)) / vec2(150.0, 118.0))), smoothstep(0.925, 0.970, ridged((wind + vec2(-3.0, -3.5)).yx / vec2(74.0, 96.0) + 5.0)) * 0.85);
+        vec3 moss = mix(vec3(0.29, 0.35, 0.16), vec3(0.38, 0.41, 0.19), tufts) * mix(1.0, turf, 0.95);
+        vec3 humus = vec3(0.32, 0.24, 0.15) * mix(1.0, earth, 0.8);
+        vec3 ground = mix(moss, humus, smoothstep(0.50, 0.70, patches) * 0.85);
+        ground *= 1.0 - 0.42 * clamp(lit - root, 0.0, 1.0);
+        vec3 bark = vec3(0.47, 0.35, 0.22) * (0.80 + 0.45 * clamp(root - lit + 0.4, 0.0, 1.0)) * (0.80 + 0.35 * lr_soil_swell(wind / vec2(5.0, 21.0)));
+        return mix(ground, bark, root * 0.92);
+    }
+    if (people == 2) {
+        // Mountain ground: slabs, scree and old snow in the hollows.
+        vec2 gap = crust(at / 66.0 + (tufts - 0.5) * 0.22);
+        vec3 slate = display_ink(tide_strata(2, brush / 300.0)) * 0.72 + 0.14;
+        vec3 rock = mix(slate, vec3(0.47, 0.48, 0.48), 0.55) * (0.90 + 0.20 * gap.y) * mix(0.62, 1.0, smoothstep(0.02, 0.13, gap.x + (1.0 - crisp)));
+        vec3 scree = vec3(0.45, 0.43, 0.39) * mix(1.0, earth, 0.9);
+        vec3 ground = mix(rock, scree, smoothstep(0.44, 0.60, patches));
+        // Old snow lies as a real drift: crumbling edge, lit lip towards the
+        // sun, blue shade on the ground behind it, wind ribs on its back.
+        float fringe = (tufts - 0.5) * 0.20 + (lr_soil_swell(at / 6.5) - 0.5) * 0.07 * crisp;
+        float drift = lr_soil_swell(at / 96.0 + 21.0) + fringe;
+        float sunward = lr_soil_swell((at + vec2(-7.0, -8.0)) / 96.0 + 21.0) + (lr_soil_swell((at + vec2(-7.0, -8.0)) / 23.0) - 0.5) * 0.20 + (lr_soil_swell((at + vec2(-7.0, -8.0)) / 6.5) - 0.5) * 0.07 * crisp;
+        float snow = smoothstep(0.655, 0.680, drift), high = smoothstep(0.66, 0.82, drift);
+        ground *= 1.0 - 0.40 * smoothstep(0.655, 0.700, sunward) * (1.0 - snow);
+        ground *= 1.0 - 0.22 * smoothstep(0.585, 0.655, drift) * (1.0 - snow);
+        float slope = clamp((drift - sunward) * 13.0, -1.0, 1.0);
+        float ribs = sin(dot(at, vec2(0.21, 0.34)) + 7.0 * lr_soil_swell(at / 49.0)) * 0.5 + 0.5;
+        vec3 white = mix(vec3(0.60, 0.69, 0.82), vec3(0.89, 0.92, 0.95), clamp(0.55 + 0.45 * slope + 0.22 * high, 0.0, 1.0));
+        white *= 1.0 - 0.055 * ribs * crisp * high;
+        white += vec3(0.16) * step(0.985, lr_soil_hash(floor(at / 1.6) + 5.0)) * crisp * high;
+        return mix(ground, white, snow * 0.95);
+    }
+    if (people == 3) {
+        // Trampled workshop yard: oily mud, rust and strewn scrap.
+        vec3 mud = mix(vec3(0.33, 0.28, 0.17), vec3(0.40, 0.38, 0.19), tufts) * mix(1.0, earth, 1.0);
+        mud = mix(mud, vec3(0.50, 0.27, 0.13) * earth, smoothstep(0.60, 0.80, lr_soil_swell(brush / 71.0 + 4.0)) * 0.62);
+        // Oil puddles: soaked rim, dark middle, a thin film in changing colours.
+        float slick = lr_soil_swell(at / 58.0 + 31.0) - 0.055 + (tufts - 0.5) * 0.12 + (lr_soil_swell(at / 7.0) - 0.5) * 0.045;
+        // The bank to the sun throws a short shadow, the far one catches light.
+        float lee = lr_soil_swell((at + vec2(-3.6, -4.4)) / 58.0 + 31.0) - 0.055 + (lr_soil_swell((at + vec2(-3.6, -4.4)) / 23.0) - 0.5) * 0.12 + (lr_soil_swell((at + vec2(-3.6, -4.4)) / 7.0) - 0.5) * 0.045;
+        float rim = smoothstep(0.725, 0.752, slick) * (1.0 - smoothstep(0.752, 0.768, slick));
+        mud *= 1.0 - 0.20 * smoothstep(0.70, 0.752, slick);
+        mud = mix(mud, mud * (1.0 + 1.10 * clamp((lee - slick) * 16.0, -0.45, 1.0)), rim);
+        float oil = smoothstep(0.756, 0.764, slick), deep = smoothstep(0.765, 0.88, slick);
+        float film = lr_soil_swell(at / 21.0 + TIME * 0.02) * 1.7 + slick * 5.0;
+        vec3 sheen = 0.5 + 0.5 * cos(6.2832 * (film + vec3(0.0, 0.30, 0.62)));
+        vec3 pool = mix(vec3(0.165, 0.135, 0.085), vec3(0.070, 0.072, 0.070), smoothstep(0.0, 0.5, deep));
+        pool *= 1.0 - 0.45 * clamp((slick - lee) * 14.0, 0.0, 1.0) * (1.0 - deep);
+        pool += sheen * vec3(0.24, 0.21, 0.24) * (1.0 - 0.55 * deep) * smoothstep(0.36, 0.60, lr_soil_swell(at / vec2(33.0, 19.0) + 13.0));
+        // Mirrored sky: broad cloud light and a few hard glints on the film.
+        float cloud = lr_soil_swell(at / vec2(64.0, 30.0) + vec2(TIME * 0.02, 5.0));
+        pool += vec3(0.105, 0.130, 0.140) * smoothstep(0.42, 0.74, cloud);
+        pool += vec3(0.20, 0.21, 0.19) * smoothstep(0.71, 0.76, cloud + (lr_soil_swell(at / vec2(11.0, 3.0)) - 0.5) * 0.30) * crisp;
+        mud = mix(mud, pool, oil * 0.96);
+        vec2 scrap = strewn(brush / 27.0, 0.20, 0.13);
+        return mix(mud, mix(vec3(0.58, 0.36, 0.20), vec3(0.55, 0.56, 0.55), step(0.5, scrap.y)), scrap.x * crisp);
+    }
+    if (people == 4) {
+        // Tended meadow with clover, small flowers and a few worn spots.
+        vec3 grass = mix(vec3(0.39, 0.44, 0.17), vec3(0.47, 0.50, 0.21), patches) * mix(1.0, turf, 0.95);
+        grass = mix(grass, vec3(0.31, 0.39, 0.16) * turf, smoothstep(0.58, 0.72, lr_soil_swell(at / 37.0 + 11.0)) * 0.6);
+        grass = mix(grass, vec3(0.50, 0.39, 0.24) * earth, smoothstep(0.70, 0.84, lr_soil_swell(brush / 77.0 + 2.0)) * 0.6);
+        vec2 bloom = strewn(at / 15.0, 0.24 * smoothstep(0.45, 0.62, lr_soil_swell(at / 88.0 + 41.0)), 0.16);
+        return mix(grass, bloom.y < 0.62 ? vec3(0.92, 0.90, 0.80) : vec3(0.90, 0.74, 0.26), bloom.x * crisp);
+    }
+    if (people == 5) {
+        // Graveyard earth: cold ash, dead grass, dark red leaves.
+        vec3 ash = mix(vec3(0.235, 0.190, 0.180), vec3(0.335, 0.280, 0.255), patches) * mix(1.0, earth, 1.0);
+        ash = mix(ash, vec3(0.30, 0.28, 0.25) * turf, smoothstep(0.52, 0.72, lr_soil_swell(brush / 63.0 + 8.0)) * 0.55);
+        float vein = smoothstep(0.935, 0.975, ridged((at + 22.0 * tufts) / 84.0));
+        ash *= 1.0 - 0.45 * vein;
+        vec2 leaf = strewn(brush / 21.0, 0.22, 0.15);
+        ash = mix(ash, vec3(0.42, 0.10, 0.11) * (0.7 + 0.6 * leaf.y), leaf.x * crisp);
+        return ash + vec3(0.050, 0.048, 0.058) * smoothstep(0.45, 0.85, lr_soil_swell(at / 140.0 + TIME * vec2(0.035, 0.02)));
+    }
+    if (people == 6) {
+        // Burnt crust. Fire breathes in a few of the gaps.
+        vec2 gap = crust(at / 74.0 + (tufts - 0.5) * 0.30);
+        vec3 basalt = mix(vec3(0.150, 0.115, 0.110), vec3(0.255, 0.180, 0.155), patches * 0.6 + gap.y * 0.4) * mix(1.0, earth, 1.0);
+        float seam = 1.0 - smoothstep(0.012, 0.085, gap.x);
+        float hot = smoothstep(0.50, 0.70, lr_soil_swell(at / 165.0 + 6.0)) * (0.78 + 0.22 * sin(TIME * 0.9 + at.x * 0.013 + at.y * 0.009));
+        basalt *= 1.0 - 0.55 * seam;
+        basalt += vec3(0.30, 0.070, 0.015) * hot * (1.0 - smoothstep(0.02, 0.30, gap.x));
+        return mix(basalt, mix(vec3(0.92, 0.27, 0.05), vec3(1.05, 0.70, 0.24), smoothstep(0.5, 1.0, seam)), seam * hot * 0.92);
+    }
+    if (people == 7) {
+        // Marsh: deep moss cushions and still, dark water between them.
+        float hump = lr_soil_swell(at / 34.0 + 15.0);
+        vec3 moss = mix(vec3(0.22, 0.27, 0.11), vec3(0.39, 0.42, 0.16), hump) * mix(1.0, turf, 0.85);
+        moss = mix(moss, vec3(0.27, 0.23, 0.13) * earth, smoothstep(0.55, 0.72, patches) * 0.55);
+        float level = lr_soil_swell(at / 92.0 + 27.0) + (hump - 0.5) * 0.16 + (tufts - 0.5) * 0.05 + (lr_soil_swell(at / 7.5) - 0.5) * 0.030;
+        float pool = smoothstep(0.712, 0.724, level);
+        // Black peat at the bank, bent grass over its edge.
+        float bank = smoothstep(0.62, 0.712, level);
+        moss = mix(moss, vec3(0.150, 0.125, 0.070) * mix(1.0, earth, 0.8), bank * 0.72);
+        moss += vec3(0.16, 0.18, 0.06) * smoothstep(0.55, 0.85, lr_soil_swell(at / vec2(2.2, 8.0))) * bank * (1.0 - pool) * crisp;
+        if (pool <= 0.0) return moss;
+        return mix(moss, still_water(at, smoothstep(0.715, 0.86, level), vec3(0.30, 0.24, 0.13) * earth, crisp), pool);
+    }
+    if (people == 8) {
+        // Beach: wind ripples, damp hollows, shells and pebbles.
+        float warp = lr_soil_swell(at / 67.0) * 5.5 + lr_soil_swell(brush / 29.0) * 1.3;
+        float wave = sin(dot(at, vec2(0.085, 0.215)) + warp);
+        vec3 sand = mix(vec3(0.70, 0.58, 0.37), vec3(0.80, 0.69, 0.47), patches) * mix(1.0, earth, 0.34);
+        sand *= 1.0 + crisp * (0.070 * wave + 0.030 * cos(dot(at, vec2(0.17, 0.43)) + warp * 2.0));
+        // Hollows hold what the tide left behind: wet sand, a dry salt line,
+        // clear shallow water with light nets on the bottom.
+        float tide = lr_soil_swell(at / 104.0 + 19.0) + (tufts - 0.5) * 0.13 + (lr_soil_swell(at / 8.0) - 0.5) * 0.022;
+        float wet = smoothstep(0.640, 0.700, tide), basin = smoothstep(0.716, 0.726, tide), depth = smoothstep(0.72, 0.88, tide);
+        sand = mix(sand, vec3(0.545, 0.450, 0.310) * mix(1.0, earth, 0.3), wet * 0.70);
+        sand += vec3(0.17, 0.16, 0.13) * smoothstep(0.628, 0.640, tide) * (1.0 - smoothstep(0.640, 0.654, tide)) * crisp;
+        vec2 shell = strewn(brush / 34.0, 0.20, 0.12);
+        vec3 find = shell.y < 0.45 ? vec3(0.95, 0.91, 0.84) : (shell.y < 0.75 ? vec3(0.90, 0.62, 0.52) : vec3(0.46, 0.50, 0.48));
+        sand = mix(sand, find, shell.x * crisp);
+        if (basin <= 0.0) return sand;
+        vec2 sway = at + 5.0 * vec2(lr_soil_swell(at / 13.0 + TIME * 0.11), lr_soil_swell(at / 13.0 + 7.0 - TIME * 0.09));
+        float net = ridged(sway / vec2(21.0, 14.0)) * 0.6 + ridged(sway.yx / vec2(12.0, 19.0) + 3.0) * 0.4;
+        vec3 water = mix(sand * vec3(0.74, 0.96, 0.92), mix(vec3(0.24, 0.52, 0.50), vec3(0.09, 0.33, 0.38), smoothstep(0.45, 1.0, depth)), smoothstep(0.0, 0.55, depth) * 0.86);
+        water += vec3(0.20, 0.27, 0.22) * smoothstep(0.76, 0.96, net) * crisp * (1.0 - 0.6 * depth);
+        water += vec3(0.13, 0.16, 0.16) * smoothstep(0.52, 0.72, lr_soil_swell(at / vec2(84.0, 40.0) + vec2(TIME * 0.02, 3.0)));
+        water += vec3(0.30, 0.31, 0.28) * (1.0 - smoothstep(0.722, 0.735, tide)) * (0.6 + 0.4 * sin(TIME * 0.8 + at.x * 0.05));
+        return mix(sand, water, basin);
+    }
+    // Jungle floor: red earth, broad leaves, saturated green.
+    vec3 loam = vec3(0.45, 0.26, 0.14) * mix(1.0, earth, 0.95);
+    vec3 wild = mix(vec3(0.25, 0.35, 0.12), vec3(0.39, 0.46, 0.15), tufts) * mix(1.0, turf, 0.95);
+    vec3 floor_ink = mix(loam, wild, smoothstep(0.40, 0.60, patches));
+    vec2 leaf = strewn(brush / 25.0, 0.34, 0.21);
+    return mix(floor_ink, mix(vec3(0.58, 0.40, 0.14), vec3(0.36, 0.52, 0.15), step(0.45, leaf.y)) * (0.72 + 0.4 * leaf.y), leaf.x * crisp * 0.86);
+}
+
+void fragment() {
+    if (sea_floor > 0.0 && dot(world, world) < sea_floor * sea_floor) discard;
+    // An island of its own shape: the field knows where the sea begins.
+    if (sea_floor < 0.0 && surface == 5 && texture(field_map, clamp(field_at, vec2(0.002), vec2(0.998))).r < 0.004) discard;
+    vec2 p = world / span;
+    // Only the base materials use this sample. Roads, water and cliffs
+    // with bespoke blends fetch their own atlas regions below.
+    vec3 paint = vec3(0.0);
+    if (surface < 5) {
+        paint = tile(surface, p);
+    }
+    float broad = sky_detail > 0.0 ? valley_exposure(world) : 0.0;
+
+    if (surface == 0) {
+        // A second, oblique brush scale breaks the mirrored atlas pattern.
+        vec2 brush = mat2(vec2(0.8, 0.6), vec2(-0.6, 0.8)) * world;
+        // Turned and bent: wide patches must not end along the axes of the map.
+        vec2 lea = mat2(vec2(0.857, 0.515), vec2(-0.515, 0.857)) * world;
+        lea += 175.0 * vec2(sin(lea.y / 331.0 + 1.7 * sin(lea.x / 547.0)), sin(lea.x / 283.0 + 1.7 * sin(lea.y / 461.0)))
+            + 46.0 * vec2(sin(lea.y / 71.0), sin(lea.x / 83.0));
+        float brush_mask = mist_noise(brush / 196.0);
+        float tufts = mist_noise(world / 46.0);
+        float broken_edge = brush_mask + (tufts - 0.5) * 0.36;
+        float ground = mix((brush_mask-0.5)*0.92, broad, sky_detail);
+        float forest = smoothstep(0.27, 0.90, -ground + broken_edge * 0.48);
+        float distant = smoothstep(0.006, 0.034, max(length(dFdx(p)), length(dFdy(p)))) * (1.0-survey);
+        float gravel = smoothstep(0.76, 1.08, broken_edge) * smoothstep(0.0, 0.6, ground);
+        vec3 blades = tile(0, brush / 335.0 + vec2(0.27, 0.41));
+        vec3 meadow = mix(vec3(0.33, 0.43, 0.23), mix(paint, blades, 0.43), 0.59);
+        vec3 dry_grass = tide_ink(5, brush / 385.0) * vec3(0.87, 0.98, 0.79);
+        meadow = mix(meadow, dry_grass, (0.12 + smoothstep(0.35, 0.74, brush_mask) * 0.26) * (1.0-distant*0.68));
+        vec3 humus = mix(tile(1, p * 2.1), vec3(0.26, 0.32, 0.21), 0.51);
+        paint = mix(mix(meadow, humus, forest * 0.86), tile(4, p) * vec3(1.04, 0.97, 0.81), gravel * 0.32);
+        float clearing = 1.0 - smoothstep(0.55, 1.22, length((sector_local - vec2(653.0, 0.0)) / vec2(112.0, 102.0)));
+        vec3 straw = mix(vec3(0.53, 0.47, 0.28), blades, 0.43);
+        vec3 loam = mix(tile(2, brush / 450.0), vec3(0.46, 0.35, 0.23), 0.58);
+        float worn = smoothstep(0.55, 0.99, broken_edge);
+        vec3 pasture = mix(mix(meadow, straw, 0.38 + brush_mask * 0.45), loam, worn * 0.72);
+        paint = mix(paint, pasture, clearing * 0.86);
+        // The base plates are 384 px across nearly six hundred map units. Add a
+        // finer layer that keeps its texel density up to the closest view.
+        float close_up = 1.0 - smoothstep(0.0022, 0.0125, max(length(dFdx(world)), length(dFdy(world))) / 236.0);
+        close_up = max(close_up, survey);
+        // The country has its own plates for the last metres.
+        float boot = country ? (1.0 - smoothstep(0.55, 1.9, min(length(dFdx(world)), length(dFdy(world))))) * (1.0 - survey) : 0.0;
+        close_up *= 1.0 - 0.80 * boot;
+        if (close_up > 0.001) {
+            float choice = smoothstep(0.38, 0.62, mist_noise(world / 87.0 + 9.0));
+            vec3 turf = turf_plate(world, choice);
+            vec3 lee = turf_plate(world + vec2(1.9, -1.5), choice);
+            float crown = dot(turf, vec3(0.3, 0.6, 0.1));
+            float relief = clamp((crown - dot(lee, vec3(0.3, 0.6, 0.1))) * 0.9, -0.16, 0.16);
+            vec3 soil = open_plate(3, brush / 214.0) * vec3(0.70, 0.76, 0.76);
+            vec3 litter = tile(1, brush / 262.0) * vec3(0.84, 0.98, 0.86);
+            vec3 fine = mix(turf * vec3(0.90, 1.06, 0.84), litter, forest * 0.46);
+            fine = mix(fine, soil, max(gravel, clearing * worn) * 0.52);
+            // Keep the broad painted light and colour, replace its soft strokes.
+            float base = dot(paint, vec3(0.3, 0.6, 0.1));
+            float level = mix(1.0, base / 0.335, 0.62);
+            vec3 crisp = mix(fine * level, paint * (0.42 + crown * 1.62), 0.42);
+            paint = mix(paint, crisp * (1.0 + relief), close_up * 0.86);
+        }
+        if (field_box.z > 0.0) {
+            vec2 field = texture(field_map, field_at).rg;
+            // Needles, leaves and moss collect under real trees.
+            float ragged = field.r + (tufts - 0.5) * 0.34 + (brush_mask - 0.5) * 0.22;
+            float shelter = smoothstep(0.16, 0.62, ragged);
+            vec3 litter_near = tile(1, brush / 262.0);
+            vec3 floor_ink = mix(litter_near * vec3(0.80, 0.86, 0.72), vec3(0.235, 0.265, 0.150), 0.40);
+            float mossy = smoothstep(0.52, 0.78, mist_noise(world / 71.0 + 5.0) + (tufts - 0.5) * 0.25);
+            floor_ink = mix(floor_ink, vec3(0.265, 0.345, 0.150) * (0.72 + 0.62 * dot(paint, vec3(0.9))), mossy * 0.66);
+            paint = mix(paint, floor_ink, shelter * 0.80);
+            // Thin soil and bare rock towards the bluff.
+            float rim = smoothstep(0.62, 0.98, field.g + (tufts - 0.5) * 0.30 + (brush_mask - 0.5) * 0.34);
+            vec3 ledge = mix(tide_ink(4, world / 205.0) * vec3(0.93, 0.96, 0.98), tide_ink(5, brush / 262.0) * vec3(0.86, 0.95, 0.80), 0.42);
+            paint = mix(paint, ledge, rim * 0.62 * (1.0 - distant * 0.5));
+        }
+        // Shallow hummocks and gullies are shaded from the fixed northwest sun.
+        float field = sin(world.x * 0.0040 + world.y * 0.0025 + broad * 1.4);
+        float bank = cos(world.y * 0.0058 - world.x * 0.0031);
+        float slope = field * bank + 0.35 * sin(dot(world, vec2(0.009, -0.006)) + broad);
+        float contour = sky_detail * (1.0 - clearing * 0.58) * (1.0 - distant * 0.47);
+        paint *= 1.0 + slope * contour * 0.136;
+        paint += vec3(-0.027, -0.012, 0.013) * smoothstep(0.29, 0.84, -slope) * contour;
+        paint = mix(paint, mix(vec3(0.34, 0.41, 0.24), vec3(0.32, 0.34, 0.23), forest), distant * 0.38);
+        if (regional_paint) {
+            // Paint larger sunny clearings and cool gullies that survive
+            // overview zoom. Geometric terrain and harvest nodes stay put.
+            vec2 region_field = sector_local + vec2(cos(region_phase)*149.0,sin(region_phase)*145.0);
+            float banks = mist_noise(region_field / 109.0) * 0.76 + brush_mask * 0.24;
+            float glade = smoothstep(0.36,0.77,banks);
+            float bank_shadow = 1.0-smoothstep(0.22,0.53,banks + (tufts-0.5)*0.065);
+            vec3 mossy_ground = mix(humus*vec3(0.80,0.96,0.85),dry_grass*vec3(0.78,0.91,0.70),0.34);
+            paint = mix(paint * mix(vec3(1.0),region_tone,0.58),mossy_ground,bank_shadow*0.34);
+            paint *= 1.0 + glade * vec3(0.13,0.09,0.034);
+        }
+        if (quarry_dressing) {
+            vec2 inward = normalize(keep_origin - quarry_origin);
+            vec2 shoulder = vec2(-inward.y, inward.x);
+            vec2 q = world - quarry_origin;
+            float apron = 1.0 - smoothstep(0.62, 1.20,
+                length(vec2(dot(q, shoulder) / 580.0, dot(q - inward * 90.0, inward) / 263.0)) + (broken_edge - 0.6) * 0.25);
+            vec2 bend = mix(quarry_origin, keep_origin, 0.48) + shoulder * 108.0;
+            float track = min(trail_distance(world, quarry_origin, bend), trail_distance(world, bend, keep_origin));
+            float rut = 1.0 - smoothstep(24.0, 104.0, track + (broken_edge - 0.5) * 43.0);
+            float grove = (1.0 - smoothstep(134.0, 510.0, length(world - grove_origin) + (broken_edge - 0.5) * 128.0))
+                * (0.50 + 0.34 * brush_mask);
+            vec3 leaf_floor = mix(humus, tile(1, brush / 243.0) * vec3(0.91, 0.92, 0.73), 0.47);
+            vec3 flint = mix(tide_ink(4, world / 275.0), loam, 0.42 + tufts * 0.28);
+            vec3 quarry_track = mix(tide_ink(3, brush / 360.0), loam, 0.38);
+            paint = mix(paint, leaf_floor, grove * 0.82);
+            paint = mix(paint, quarry_track, rut * (0.40 + 0.37 * worn));
+            paint = mix(paint, flint, apron * (0.52 + 0.31 * worn));
+        }
+        if (lost_world > 0.0) {
+            float sheet = lr_soil_swell(lea / 1450.0 + 5.0) * 0.6 + lr_soil_swell(brush / 610.0 + 8.0) * 0.4;
+            float value = dot(paint, vec3(0.3, 0.6, 0.1));
+            // Heath on the dry backs, dark lush hollows between them.
+            float heath = smoothstep(0.54, 0.70, sheet + (tufts - 0.5) * 0.10 + (brush_mask - 0.5) * 0.08);
+            float hollow = 1.0 - smoothstep(0.30, 0.46, sheet + (tufts - 0.5) * 0.10);
+            paint = mix(paint, mix(vec3(0.52, 0.45, 0.25), vec3(0.47, 0.36, 0.30), brush_mask) * (0.40 + 1.75 * value), heath * 0.52 * lost_world);
+            paint = mix(paint, vec3(0.21, 0.33, 0.19) * (0.42 + 1.8 * value), hollow * 0.50 * lost_world);
+            // Worn floors of a drowned kingdom show through the turf.
+            vec2 yard = world / 1750.0;
+            vec2 home = floor(yard);
+            vec2 seat = vec2(lr_soil_hash(home + 71.0), lr_soil_hash(home + 93.0)) * 0.5 + 0.25;
+            float reach = (lr_soil_hash(home + 55.0) * 0.12 + 0.13) * step(0.42, lr_soil_hash(home + 31.0));
+            vec2 from_mid = (fract(yard) - seat) * vec2(1.0, 1.0);
+            float round_ = length(from_mid) / max(reach, 0.001);
+            float floor_ = reach > 0.0 ? 1.0 - smoothstep(0.55, 1.05, round_ + (broken_edge - 0.55) * 0.9) : 0.0;
+            if (floor_ > 0.004) {
+                vec3 slabs = display_ink(tide_strata(2, brush / 380.0 + 0.3)) * vec3(0.92, 0.93, 0.90);
+                float band = abs(fract(round_ * 3.0) - 0.5);
+                float cut = smoothstep(0.02, 0.07, band);
+                float spoke = smoothstep(0.02, 0.06, abs(fract(atan(from_mid.y, from_mid.x) / 6.2831853 * 12.0) - 0.5) * max(round_, 0.2));
+                slabs *= 0.70 + 0.30 * min(cut, spoke);
+                float growth = smoothstep(0.38, 0.66, lr_soil_swell(world / 92.0 + 15.0) + (tufts - 0.5) * 0.35);
+                paint = mix(paint, slabs, floor_ * (1.0 - growth * 0.92) * 0.80 * lost_world);
+            }
+        }
+        if (country) {
+            float crisp_ = 1.0 - smoothstep(1.4, 5.2, max(length(dFdx(world)), length(dFdy(world))));
+            // Feet never wear a ruled line: the paths wander a little.
+            vec2 stray = 105.0 * vec2(sin(world.y / 263.0 + 1.3 * sin(world.x / 397.0)), sin(world.x / 241.0 + 1.3 * sin(world.y / 419.0)))
+                + 34.0 * vec2(sin(world.y / 79.0 + 2.0), sin(world.x / 89.0));
+            vec4 field = texture(field_map, field_at + stray * 0.01 / field_box.zw);
+            float value = dot(paint, vec3(0.3, 0.6, 0.1));
+            float sheet = lr_soil_swell(lea / 1700.0 + 5.0) * 0.6 + lr_soil_swell(brush / 720.0 + 8.0) * 0.4;
+            // Every realm has its own soil. Seams run ragged over many metres.
+            // xyz turf, w share of bare ground / xyz bare ground, w stoniness.
+
+            vec2 seam = world + (vec2(lr_soil_swell(world / 2100.0 + 3.0), lr_soil_swell(world / 2100.0 + 41.0)) - 0.5) * 3000.0;
+            vec4 turf_kind = vec4(0.0);
+            vec4 bare_kind = vec4(0.0);
+            float heavy = 0.0;
+            float cold = 0.0;
+            // How alpine and how burnt this place is, for the coop country.
+            float alp_ = near_face == 2 ? 1.0 : 0.0;
+            float ash_ = 0.0;
+            int many = near_face == 3 ? 8 : 6;
+            for (int k = 0; k < many; k++) {
+                float w = near_part(normalize(seam + 0.001), k, near_face == 1 ? 7.0 : 24.0);
+                if (near_face == 3) {
+                    if (k == 5) alp_ += 0.35 * w;
+                    if (k == 6) alp_ += w;
+                    if (k == 4) ash_ = w;
+                }
+                turf_kind += NEAR_TURF[k + 6 * near_face] * w;
+                bare_kind += NEAR_BARE[k + 6 * near_face] * w;
+                heavy += w;
+                if (k == 0 && near_face == 0) cold = w;
+            }
+            turf_kind /= heavy;
+            bare_kind /= heavy;
+            float own = smoothstep(3800.0, 8200.0, length(seam));
+            cold = cold / heavy * own;
+            if (near_face == 3) {
+                alp_ *= own / heavy;
+                ash_ *= own / heavy;
+                cold = clamp(max(ridge_at.x * 1.7, 0.86 * smoothstep(4.6, 6.6, bed_at - ridge_at.y) * alp_), 0.0, 1.0);
+            }
+            // The great pit of the dwarves is trodden rock and ore dust.
+            turf_kind = mix(near_face == 2 ? vec4(0.70, 0.68, 0.64, 1.05) : vec4(0.80, 0.90, 0.78, 0.30), turf_kind, own);
+            bare_kind = mix(near_face == 2 ? vec4(0.36, 0.31, 0.28, 1.0) : vec4(0.24, 0.22, 0.14, 0.2), bare_kind, own);
+            if (near_face == 2) {
+                // Short alpine grass, old snow lies on the high pastures.
+                cold = clamp(max(ridge_at.x * 1.7, 0.80 * smoothstep(3.6, 6.4, bed_at - ridge_at.y)), 0.0, 1.0);
+                paint = mix(paint, vec3(dot(paint, vec3(0.3, 0.6, 0.1))) * vec3(1.05, 1.06, 0.93), 0.58);
+            }
+            if (near_face == 3) paint = mix(paint, vec3(dot(paint, vec3(0.3, 0.6, 0.1))) * vec3(1.05, 1.06, 0.93), 0.50 * alp_ + 0.80 * ash_);
+            paint *= turf_kind.rgb;
+            float white_cover = 0.0;
+            float dig = 0.0;
+            float bald = lr_soil_swell(lea / 640.0 + 21.0) * 0.62 + lr_soil_swell(lea / 210.0 + 9.0) * 0.38 + (tufts - 0.5) * 0.22;
+            bald = smoothstep(0.80 - turf_kind.w * 0.62, 0.98 - turf_kind.w * 0.62, bald);
+            vec2 chips = strewn(brush / 19.0, 0.10 + 0.22 * bare_kind.w, 0.15);
+            // Weathered stone in the turf is warm, only fresh rock is blue.
+            if (near_face == 2) bare_kind.rgb = mix(bare_kind.rgb, dot(bare_kind.rgb, vec3(0.3, 0.6, 0.1)) * vec3(1.12, 1.0, 0.80), 0.75);
+            vec3 floor_ = bare_kind.rgb * (0.42 + 1.65 * value);
+            floor_ = mix(floor_, bare_kind.rgb * vec3(1.18, 1.17, 1.15) * (0.80 + 0.5 * chips.y), chips.x * crisp_ * bare_kind.w);
+            paint = mix(paint, floor_, bald * 0.80);
+            // Old snow in the lee of the high pastures.
+            // Real drifts: a torn edge, a lit lip and a blue lee on the turf.
+            if (cold > 0.02) {
+                float torn = (tufts - 0.5) * 0.13 + (lr_soil_swell(world / 34.0 + 5.0) - 0.5) * 0.13 + (lr_soil_swell(world / 11.0) - 0.5) * 0.10 + (value - 0.42) * 0.26;
+                // Bays and tongues between the large drifts and their torn edge.
+                if (near_face == 2) torn += 0.27 * cold + (lr_soil_swell(mat2(vec2(0.62, 0.78), vec2(-0.78, 0.62)) * world / 83.0 + 41.0) - 0.5) * 0.36;
+                vec2 spread = world;
+                // Across the grain of the noise, so no edge runs with the chart.
+                if (near_face == 2) spread = mat2(vec2(0.80, 0.60), vec2(-0.60, 0.80)) * (world + 150.0 * vec2(sin(world.y / 171.0 + 2.0 * sin(world.x / 263.0)), sin(world.x / 149.0 + 2.0 * sin(world.y / 217.0))));
+                float drifted = lr_soil_swell(spread / 470.0 + 77.0) * 0.62 + lr_soil_swell(spread / 140.0 + 13.0) * 0.38 + torn - (1.0 - cold) * 0.35 - smoothstep(0.15, 0.5, field.b) * 0.3;
+                vec2 windward = spread + vec2(-17.0, -20.0);
+                float lip = lr_soil_swell(windward / 470.0 + 77.0) * 0.62 + lr_soil_swell(windward / 140.0 + 13.0) * 0.38 + torn - (1.0 - cold) * 0.35 - smoothstep(0.15, 0.5, field.b) * 0.3;
+                float lies = smoothstep(0.735, 0.800, drifted);
+                float dune = lr_soil_swell(world / 41.0) - lr_soil_swell((world + vec2(-7.0, -8.5)) / 41.0);
+                white_cover = lies;
+                paint *= 1.0 - 0.34 * smoothstep(0.715, 0.775, lip) * (1.0 - lies);
+                vec3 white_ = mix(vec3(0.50, 0.58, 0.70), vec3(0.78, 0.80, 0.81), clamp(0.46 + (drifted - lip) * 7.0 + dune * 2.6, 0.0, 1.0));
+                if (near_face == 2) white_ *= vec3(0.98, 1.04, 1.12);
+                paint = mix(paint, white_ * (0.84 + 0.16 * value), lies * 0.93);
+            }
+            // Lush hollows and dry backs keep the wide plains from looking mown.
+            paint = mix(paint, mix(vec3(0.50, 0.44, 0.24), vec3(0.45, 0.37, 0.27), brush_mask) * (0.42 + 1.75 * value), smoothstep(0.55, 0.72, sheet + (tufts - 0.5) * 0.10) * 0.44 * (1.0 - white_cover));
+            paint = mix(paint, vec3(0.20, 0.32, 0.17) * (0.42 + 1.8 * value), (1.0 - smoothstep(0.28, 0.45, sheet + (tufts - 0.5) * 0.10)) * 0.44 * (1.0 - white_cover));
+            if (alp_ > 0.05) {
+                // Alpine meadows are a patchwork: heath on the dry backs, sedge in
+                // the hollows, thin turf where slabs and gravel break through.
+                float patch_ = lr_soil_swell(lea / 930.0 + 41.0) * 0.55 + lr_soil_swell(lea / 330.0 + 3.0) * 0.30 + tufts * 0.15;
+                float other = lr_soil_swell(lea / 760.0 + 87.0) * 0.6 + lr_soil_swell(lea / 240.0 + 27.0) * 0.28 + brush_mask * 0.12;
+                float open_ = own * (1.0 - white_cover) * alp_;
+                paint = mix(paint, mix(vec3(0.40, 0.285, 0.245), vec3(0.37, 0.33, 0.19), brush_mask) * (0.48 + 1.55 * value), 0.62 * open_ * smoothstep(0.545, 0.64, patch_));
+                paint = mix(paint, vec3(0.40, 0.385, 0.20) * (0.50 + 1.6 * value), 0.55 * open_ * smoothstep(0.47, 0.37, patch_));
+                float slab_ = smoothstep(0.60, 0.68, other + (tufts - 0.5) * 0.10);
+                paint = mix(paint, mix(vec3(0.455, 0.415, 0.335), vec3(0.405, 0.385, 0.285), brush_mask) * (0.42 + 1.45 * value + 0.35 * chips.x * crisp_), 0.72 * open_ * slab_);
+            }
+            if (near_face == 3) {
+                // The lower lands are a patchwork as well: tall dry grass, clover in
+                // the hollows, gravel tongues, and rock where the soil has gone.
+                float low_ = own * (1.0 - clamp(alp_, 0.0, 1.0) * 0.75) * (1.0 - ash_) * (1.0 - white_cover);
+                float wide_ = lr_soil_swell(lea / 1010.0 + 43.0) * 0.55 + lr_soil_swell(lea / 310.0 + 7.0) * 0.29 + tufts * 0.16;
+                float deep_ = lr_soil_swell(lea / 820.0 + 91.0) * 0.55 + lr_soil_swell(lea / 270.0 + 29.0) * 0.30 + brush_mask * 0.15;
+                paint = mix(paint, mix(vec3(0.47, 0.42, 0.22), vec3(0.40, 0.39, 0.19), brush_mask) * turf_kind.rgb * (0.46 + 1.6 * value), 0.62 * low_ * smoothstep(0.53, 0.61, wide_));
+                paint = mix(paint, mix(vec3(0.165, 0.285, 0.110), vec3(0.235, 0.330, 0.130), tufts) * (0.44 + 1.7 * value), 0.60 * low_ * smoothstep(0.46, 0.38, wide_));
+                // Runnels: thin winding beds of gravel that widen and die away.
+                vec2 bent_ = world + (vec2(lr_soil_swell(world / 760.0 + 11.0), lr_soil_swell(world / 760.0 + 57.0)) - 0.5) * 900.0;
+                float line_ = abs(lr_soil_swell(bent_ / 1240.0 + 23.0) - 0.5) + (tufts - 0.5) * 0.018;
+                float bed_ = (1.0 - smoothstep(0.012, 0.050, line_)) * smoothstep(0.42, 0.58, lr_soil_swell(world / 1130.0 + 71.0));
+                vec2 grit_ = strewn(brush / 13.0, 0.46, 0.15);
+                vec3 gravel_ = mix(vec3(0.43, 0.40, 0.335), bare_kind.rgb * 1.25, 0.35) * (0.46 + 1.35 * value);
+                gravel_ = mix(gravel_, vec3(0.57, 0.545, 0.49) * (0.62 + 0.5 * grit_.y), grit_.x * crisp_ * 0.85);
+                paint = mix(paint, gravel_, bed_ * 0.86 * own * (1.0 - ash_));
+                // Bedrock with moss in its joints.
+                float rock_ = smoothstep(0.625, 0.68, deep_ + (tufts - 0.5) * 0.09) * low_;
+                if (rock_ > 0.01) {
+                    vec2 slab = blight_plates(soil_at * vec2(0.62, 0.95) + (vec2(lr_soil_swell(soil_at * 0.9 + 21.0), lr_soil_swell(soil_at * 0.9 + 83.0)) - 0.5) * 1.3);
+                    vec3 face_ = mix(vec3(0.42, 0.405, 0.36), vec3(0.52, 0.49, 0.43), slab.y) * (0.50 + 1.25 * value);
+                    face_ = mix(face_, vec3(0.20, 0.265, 0.105) * (0.5 + 1.4 * value), 1.0 - smoothstep(0.03, 0.16 + 0.10 * tufts, slab.x));
+                    paint = mix(paint, face_, rock_ * 0.88 * smoothstep(0.25, 0.60, slab.y + 0.35 * tufts));
+                }
+                // Around every keep the ground is worn: earth, wheel dust and old
+                // flags, breaking up into the meadow. Each land keeps its colour.
+                float turn_ = floor(atan(world.y, world.x) / 0.7853982 + 0.5) * 0.7853982;
+                vec2 yard_ = world - vec2(cos(turn_), sin(turn_)) * 15400.0;
+                float far_ = length(yard_);
+                if (far_ < 3200.0) {
+                    float ray_ = lr_soil_swell(vec2(atan(yard_.y, yard_.x) * 2.4 + 30.0, 4.0 + turn_)) - 0.5;
+                    float edge_ = far_ - 1180.0 - ray_ * 1500.0 + (lr_soil_swell(world / 340.0 + 17.0) - 0.5) * 900.0 + (lr_soil_swell(world / 95.0 + 3.0) - 0.5) * 300.0 + (tufts - 0.5) * 160.0;
+                    float worn_ = 1.0 - smoothstep(-260.0, 330.0, edge_);
+                    vec3 dirt_ = mix(mix(vec3(0.385, 0.325, 0.245), vec3(0.315, 0.285, 0.215), brush_mask), bare_kind.rgb, 0.45) * (0.46 + 1.45 * value);
+                    vec2 flag_ = blight_plates(soil_at * 1.45 + (vec2(tufts, brush_mask) - 0.5) * 0.12);
+                    float laid_ = smoothstep(0.04, 0.12, flag_.x) * step(0.42, flag_.y) * smoothstep(0.50, 0.62, lr_soil_swell(world / 260.0 + 47.0) + 0.20 * (1.0 - smoothstep(500.0, 1500.0, far_)));
+                    dirt_ = mix(dirt_, mix(vec3(0.44, 0.42, 0.375), bare_kind.rgb * 1.3, 0.35) * (0.55 + 1.2 * value) * (0.80 + 0.35 * flag_.y), laid_ * 0.85);
+                    dirt_ = mix(dirt_, vec3(0.55, 0.52, 0.46) * (0.62 + 0.5 * grit_.y), grit_.x * crisp_ * 0.45 * (1.0 - laid_));
+                    paint = mix(paint, dirt_, worn_ * 0.90 * (1.0 - 0.8 * white_cover) * (1.0 - 0.6 * ash_));
+                    // No blade grows where the carts turn.
+                    dig = max(dig, worn_ * (0.62 + 0.38 * laid_) * smoothstep(0.30, 0.55, brush_mask + 0.35 * worn_));
+                }
+            }
+            if (near_face == 2 && own < 0.99) {
+                // Trodden rock of the open pit, slag and seams of rust.
+                // The old court below it must not shine through as a disc.
+                value = mix(value, clamp(dot(open_plate(3, brush / 214.0), vec3(0.3, 0.6, 0.1)) * 0.75 + 0.06, 0.0, 0.6), (1.0 - own) * 0.85);
+                dig = (1.0 - own) * smoothstep(0.24, 0.50, lr_soil_swell(lea / 820.0 + 61.0) * 0.5 + lr_soil_swell(lea / 230.0 + 17.0) * 0.3 + tufts * 0.2 + (1.0 - own) * 0.16);
+                vec3 slag = mix(vec3(0.375, 0.335, 0.290), vec3(0.315, 0.285, 0.250), smoothstep(0.35, 0.65, lr_soil_swell(lea / 510.0 + 33.0))) * (0.45 + 1.55 * value);
+                slag = mix(slag, vec3(0.40, 0.275, 0.185) * (0.45 + 1.6 * value), smoothstep(0.58, 0.82, lr_soil_swell(lea / 350.0 + 5.0) + (brush_mask - 0.5) * 0.22 + (tufts - 0.5) * 0.10) * 0.46);
+                // Cart ruts and washed gravel break the wide floor.
+                float wash_ = smoothstep(0.50, 0.66, lr_soil_swell(world / 118.0 + 71.0) * 0.6 + lr_soil_swell(world / 41.0 + 9.0) * 0.4 + (tufts - 0.5) * 0.14);
+                slag = mix(slag, vec3(0.455, 0.415, 0.350) * (0.42 + 1.5 * value), 0.50 * wash_);
+                slag = mix(slag, vec3(0.50, 0.48, 0.46) * (0.62 + 0.5 * chips.y), chips.x * crisp_ * 0.85);
+                paint = mix(paint, slag, max(dig, 0.92 * (1.0 - smoothstep(0.0, 0.55, own))) * 0.97);
+            }
+            float glow_ = 0.0;
+            if (ash_ > 0.03) {
+                // Cooled lava: broken plates under drifts of ash, embers in
+                // the deepest joints.
+                float burnt_ = smoothstep(0.30, 0.62, ash_ + (lr_soil_swell(world / 640.0 + 19.0) - 0.5) * 0.9 + (tufts - 0.5) * 0.2);
+                vec2 slab = blight_plates(soil_at * vec2(0.46, 0.40) + (vec2(lr_soil_swell(soil_at * 0.8 + 21.0), lr_soil_swell(soil_at * 0.8 + 83.0)) - 0.5) * 1.2);
+                vec2 small = blight_plates(soil_at * 1.9 + 3.0);
+                float joint = 1.0 - smoothstep(0.02, 0.09 + 0.05 * (1.0 - crisp_), slab.x);
+                vec3 basalt = mix(vec3(0.200, 0.180, 0.185), vec3(0.335, 0.300, 0.290), slab.y * 0.6 + 0.4 * tufts) * (0.50 + 1.35 * value);
+                basalt *= 1.0 - 0.30 * crisp_ * (1.0 - smoothstep(0.01, 0.08, small.x));
+                vec3 ashes = mix(vec3(0.36, 0.335, 0.325), vec3(0.45, 0.415, 0.385), tufts) * (0.55 + 1.15 * value);
+                float cover_ = smoothstep(0.42, 0.60, lr_soil_swell(world / 390.0 + 51.0) * 0.6 + lr_soil_swell(world / 120.0 + 9.0) * 0.4);
+                paint = mix(paint, mix(basalt * (1.0 - 0.55 * joint), ashes, cover_), burnt_ * 0.88);
+                float vent = smoothstep(0.56, 0.74, lr_soil_swell(world / 980.0 + 33.0) * 0.7 + lr_soil_swell(world / 260.0 + 5.0) * 0.3);
+                glow_ = joint * vent * (1.0 - cover_) * burnt_ * (0.72 + 0.28 * sin(TIME * 0.9 + slab.y * 9.0));
+            }
+            // Beaten track: two ruts, loose stones, grass on the crown.
+            float ragged = field.b + (tufts - 0.5) * 0.42 + (brush_mask - 0.5) * 0.30;
+            float track = smoothstep(0.30, 0.62, ragged);
+            float rut = 1.0 - smoothstep(0.01, 0.07, abs(field.b - 0.76 + (brush_mask - 0.5) * 0.05));
+            vec3 earth = mix(tide_ink(3, brush / 360.0), open_plate(3, brush / 214.0), 0.55);
+            vec3 trail = mix(earth * vec3(0.86, 0.84, 0.80), mix(vec3(0.40, 0.355, 0.285), bare_kind.rgb, 0.35) * (0.45 + 1.5 * value), 0.55);
+            trail *= 1.0 - 0.13 * rut;
+            vec2 pebble = strewn(brush / 24.0, 0.20, 0.15);
+            trail = mix(trail, vec3(0.60, 0.56, 0.48) * (0.72 + 0.4 * pebble.y), pebble.x * crisp_ * 0.85);
+            trail *= 0.90 + 0.22 * lr_soil_swell(world / 15.0);
+            glow_ *= 1.0 - track;
+            paint = mix(paint, trail, track * (0.88 - 0.42 * smoothstep(0.80, 0.94, field.b) * smoothstep(0.35, 0.65, tufts)));
+            // Damp needles and black soil below the old trees.
+            float old_wood = smoothstep(0.70, 1.0, field.r + (tufts - 0.5) * 0.20) * (near_face == 2 ? own : 1.0);
+            paint = mix(paint, mix(vec3(0.150, 0.165, 0.105), vec3(0.205, 0.160, 0.105), brush_mask) * (0.55 + 1.5 * value), old_wood * 0.72 * (1.0 - track));
+            // Scree runs out from every wall, shingle and silt from every bank.
+            float strew = (tufts - 0.5) * 0.30 + (brush_mask - 0.5) * 0.20;
+            float foot = smoothstep(0.02, 0.34, max(form.r, form.g * 0.8) + strew * 0.55);
+            vec2 rubble = strewn(brush / 15.0, 0.42, 0.15);
+            vec3 talus = mix(vec3(0.36, 0.335, 0.30), bare_kind.rgb, 0.30) * (0.45 + 1.45 * value);
+            talus = mix(talus, vec3(0.56, 0.54, 0.50) * (0.62 + 0.5 * rubble.y), rubble.x * crisp_ * 0.9);
+            paint = mix(paint, talus, foot * 0.82);
+            float shore_ = form.b * mix(0.45, 1.5, lr_soil_swell(world / 430.0 + 60.0)) + strew * 0.40;
+            vec3 shingle = mix(vec3(0.52, 0.47, 0.37), vec3(0.42, 0.42, 0.40), brush_mask) * (0.48 + 1.35 * value);
+            shingle = mix(shingle, vec3(0.62, 0.61, 0.57) * (0.60 + 0.5 * rubble.y), rubble.x * crisp_ * 0.8);
+            if (near_face == 1) {
+                // Woodland banks: black silt under moss, only here and there a stone.
+                vec3 silt = mix(vec3(0.270, 0.225, 0.150), vec3(0.235, 0.285, 0.115), smoothstep(0.35, 0.62, lr_soil_swell(world / 160.0 + 23.0) + (tufts - 0.5) * 0.3)) * (0.50 + 1.35 * value);
+                shingle = mix(silt, shingle, 0.10 + 0.55 * rubble.x * crisp_ * smoothstep(0.50, 0.72, lr_soil_swell(world / 390.0 + 71.0)));
+            }
+            shingle *= mix(1.0, 0.70, smoothstep(0.34, 0.62, shore_));
+            paint = mix(paint, shingle, smoothstep(0.06, 0.34, shore_) * 0.90);
+            if (boot > 0.004) {
+                // Blades, crumbs, stones and needles where the painted plate ends.
+                float dirt = clamp(max(max(max(track * 0.95, dig), foot * 0.9), max(bald * 0.75, smoothstep(0.06, 0.34, shore_))), 0.0, 1.0);
+                float needles = old_wood * (1.0 - dirt);
+                float pick_ = lr_soil_swell(world / 71.0 + 3.0) * 0.6 + tufts * 0.4;
+                vec4 e = near_field(1.0, brush, 212.0, pick_);
+                vec3 sheet_ = vec3(near_key(e.xy, 1.0) * (0.50 + 1.38 * e.a) * mix(0.80, 1.05, smoothstep(0.15, 0.55, e.b)));
+                sheet_ = mix(sheet_, sheet_ * vec3(0.96, 1.0, 1.05), smoothstep(0.45, 0.7, e.a));
+                float grass = 1.0 - dirt;
+                if (grass > 0.01) {
+                    vec4 g = near_field(2.0, world * vec2(1.0, 0.92), 172.0, 1.0 - pick_);
+                    // Tufts stand above the soil, so the border runs between them.
+                    float over = smoothstep(0.30, 0.62, grass + (g.b - e.b) * 0.55 - 0.05);
+                    vec3 green = near_key(g.xy, 0.8) * mix(vec3(0.46, 0.40, 0.42), vec3(1.40, 1.46, 1.12), smoothstep(0.10, 0.86, g.a));
+                    // Dry blades between the green ones.
+                    green = mix(green, green * vec3(1.42, 1.16, 0.66), smoothstep(0.60, 0.82, lr_soil_swell(world / 9.0)) * 0.55);
+                    sheet_ = mix(sheet_, green, over);
+                }
+                if (needles > 0.02) {
+                    vec4 l = near_field(3.0, brush, 196.0, pick_);
+                    vec3 fallen = near_key(l.xy, 0.9) * mix(vec3(0.66, 0.62, 0.58), mix(vec3(2.05, 1.30, 0.86), vec3(1.85, 1.66, 1.00), smoothstep(0.35, 0.65, tide_noise(brush / 23.0))), smoothstep(0.12, 0.74, l.a));
+
+                    sheet_ = mix(sheet_, fallen, smoothstep(0.25, 0.60, needles + (l.b - 0.35) * 0.4));
+                }
+                paint *= mix(vec3(1.0), sheet_, boot * (1.0 - 0.86 * white_cover));
+            }
+            // From the marshal's hill: clumps of grass, clods and stones, the
+            // same plates in a coarser print, lit by the same sun.
+            float reach_ = min(length(dFdx(world)), length(dFdy(world)));
+            float midway = smoothstep(0.75, 1.7, reach_) * (1.0 - smoothstep(6.0, 11.0, reach_)) * (1.0 - survey);
+            if (midway > 0.01) {
+                float dirt = clamp(max(max(max(track * 0.95, dig), foot * 0.9), max(bald * 0.8, smoothstep(0.06, 0.34, shore_))), 0.0, 1.0);
+                float pick_ = lr_soil_swell(world / 290.0 + 3.0) * 0.6 + brush_mask * 0.4;
+                vec4 g = near_field(2.0, world * vec2(1.0, 0.92), 655.0, pick_);
+                vec4 e = near_field(1.0, brush, 730.0, 1.0 - pick_);
+                vec3 clump = near_key(g.xy, 1.15) * mix(vec3(0.60, 0.60, 0.62), vec3(1.34, 1.34, 1.12), smoothstep(0.16, 0.80, g.a));
+                vec3 clod = vec3(near_key(e.xy, 1.25) * (0.52 + 1.30 * e.a) * mix(0.80, 1.06, smoothstep(0.15, 0.55, e.b)));
+                paint *= mix(vec3(1.0), mix(clump, clod, smoothstep(0.30, 0.62, dirt + (e.b - g.b) * 0.5)), midway * 0.88 * (1.0 - 0.86 * white_cover));
+            }
+            float relief_ = max(max(form.r, form.g), form.b);
+            vec3 n = normalize(form_n);
+            float key = max(0.0, dot(n, normalize(VALLEY_SUN)));
+            float raised = 1.0 - smoothstep(0.9985, 0.9999, n.y);
+            // Level ground stands in the same light as the gentlest slope. Without
+            // it every plain ended in a hard edge where the land begins to rise.
+            vec3 lawn = mix(paint * mix(vec3(0.88, 0.95, 0.84), vec3(0.98, 0.95, 0.93), dig), vec3(0.34, 0.35, 0.20 + 0.07 * alp_) * (1.0 - 0.45 * ash_) * (0.60 + 1.1 * value), 0.30);
+            lawn *= (0.60 + 0.70 * key) * mix(0.42, 1.10, clamp(form.a * 1.25 + form.b * 0.8, 0.0, 1.0));
+            if (relief_ > 0.004 || raised > 0.0 || abs(ridge_at.y) > 0.02) {
+                // At the foot of a wall the smooth normal already belongs to the meadow.
+                // The surface itself says how steep it is, else turf smears upwards.
+                vec3 flat_ = normalize(cross(dFdy(vec3(soil_at.x, bed_at, soil_at.y)), dFdx(vec3(soil_at.x, bed_at, soil_at.y))) + vec3(0.0, 0.000001, 0.0));
+                flat_ *= flat_.y < 0.0 ? -1.0 : 1.0;
+                // High on the mountain the smooth form is the true one. Bare
+                // triangles would show as facets in the snow.
+                float peak_ = near_face >= 2 ? smoothstep(0.9, 2.4, ridge_at.y) * smoothstep(0.05, 0.30, max(form.r, form.g)) : 0.0;
+                n = normalize(mix(n, flat_, (0.95 - 0.75 * peak_) * smoothstep(0.03, 0.14, n.y - flat_.y)));
+                // Beds of rock run level around the mountain, the face itself
+                // is painted on its own plane.
+                vec2 q_x = vec2(soil_at.y, -bed_at);
+                vec2 q_z = vec2(soil_at.x, -bed_at);
+                float vein = tide_noise(soil_at * 0.31 + bed_at * 0.27);
+                vec3 tone = mix(vec3(1.0), clamp(bare_kind.rgb / max(0.05, dot(bare_kind.rgb, vec3(0.3, 0.6, 0.1))), vec3(0.6), vec3(1.5)), 0.42 * own);
+                vec3 turned;
+                float grain_;
+                vec3 rock = near_rock(vec3(soil_at.x, bed_at, soil_at.y), vec3(0.0), n, tone, 1.0, turned, grain_);
+                float key_ = max(0.0, dot(turned, normalize(VALLEY_SUN)));
+                // Crevices run down the face, weather streaks between them.
+                float gash = mix(tide_noise(q_z * vec2(1.9, 0.32) + 3.0) * 0.6 + tide_noise(q_z * vec2(4.7, 0.9)) * 0.4, tide_noise(q_x * vec2(1.9, 0.32) + 3.0) * 0.6 + tide_noise(q_x * vec2(4.7, 0.9)) * 0.4, smoothstep(0.25, 0.75, n.x * n.x / (n.x * n.x + n.z * n.z + 0.001)));
+                rock *= mix(1.0, mix(0.82, 1.08, smoothstep(0.18, 0.56, gash)), 1.0 - smoothstep(0.80, 0.97, n.y));
+                // Steep walls wear the painted beds and chipped slabs. The plate
+                // of the boulders only adds their relief, on a wall its own tone
+                // would lie there like soot.
+                float wall_ = 1.0 - smoothstep(0.62, 0.90, n.y);
+                if (wall_ > 0.004) {
+                    vec2 wide_ = n.xz * n.xz * n.xz * n.xz;
+                    wide_ /= wide_.x + wide_.y + 0.00001;
+                    int bed_kind = vein > 0.52 ? 1 : 0;
+                    vec3 slabs = display_ink(tide_strata(bed_kind, q_x / 2.05 + 0.37) * wide_.x + tide_strata(bed_kind, q_z / 2.05 + 0.61) * wide_.y);
+                    vec3 chips = display_ink(tide_strata(2, q_x / 0.93 + 0.11) * wide_.x + tide_strata(2, q_z / 0.93 + 0.43) * wide_.y);
+                    float ink_ = mix(dot(slabs, vec3(0.3, 0.6, 0.1)), dot(chips, vec3(0.3, 0.6, 0.1)), 0.42 * crisp_);
+                    vec3 stone_ = mix(vec3(0.49, 0.445, 0.385), vec3(0.385, 0.405, 0.425), smoothstep(0.30, 0.70, vein)) * tone;
+                    vec3 face_ = mix(slabs * 1.10, stone_ * (0.20 + 2.30 * ink_), 0.74) * vec3(0.98, 0.95, 0.92);
+                    // Only the deep joints of the plate darken the paint.
+                    face_ *= mix(0.62, 1.05, smoothstep(0.16, 0.40, grain_));
+                    // Blocks and joints give the face its big, readable forms.
+                    vec3 broken = vec3(0.0);
+                    if (wide_.x > 0.06) broken += fractured(vec2(soil_at.y, bed_at), crisp_) * wide_.x;
+                    if (wide_.y > 0.06) broken += fractured(vec2(soil_at.x, bed_at) + 40.0, crisp_) * wide_.y;
+                    broken /= max(0.06, wide_.x * step(0.06, wide_.x) + wide_.y * step(0.06, wide_.y));
+                    face_ *= broken.x * mix(1.0, 0.42, broken.y);
+                    face_ = mix(face_, vec3(dot(face_, vec3(0.3, 0.6, 0.1))) * vec3(1.03, 1.0, 0.96), 0.30);
+                    key_ = clamp(key_ * (1.0 + broken.z * 0.95), 0.0, 1.15);
+                    rock = mix(rock, face_, wall_);
+                    grain_ = mix(grain_, ink_, wall_);
+                }
+                if (near_face >= 2) {
+                    // From far above the mountain speaks through its crests and
+                    // gullies: broken detail gives way to the tone of the rock.
+                    float far_ = 1.0 - crisp_;
+                    vec3 calm_ = mix(vec3(0.455, 0.430, 0.395), vec3(0.375, 0.390, 0.410), smoothstep(0.30, 0.70, vein)) * tone * (1.0 - 0.42 * ash_);
+                    rock *= 1.0 - 0.42 * ash_;
+                    rock = mix(rock, calm_ * (0.72 + 0.56 * grain_), 0.66 * far_);
+                    key_ = mix(key_, key, 0.70 * far_);
+                    // Rubble fills the gullies and fans out at their foot.
+                    float scree = smoothstep(0.62, 0.40, form.a) * smoothstep(0.62, 0.80, n.y + (grain_ - 0.5) * 0.3);
+                    rock = mix(rock, vec3(0.47, 0.45, 0.415) * (0.60 + 0.80 * grain_), 0.75 * scree);
+                }
+                float bed = abs(fract(bed_at * 0.93 + tide_noise(soil_at * 0.9) * 0.55) - 0.5);
+                rock *= 1.0 - 0.24 * (1.0 - smoothstep(0.02, 0.12, bed)) * (1.0 - n.y);
+                float grit = tide_noise(soil_at * 7.0 + bed_at * 5.0);
+                // Turf and moss hold on wherever a ledge is level enough.
+                float ledge = smoothstep(0.60, 0.88, mix(n.y, turned.y, 0.35) + (grit - 0.5) * 0.30 + (vein - 0.5) * 0.22);
+                float high = smoothstep(3.0, 7.0, ridge_at.y + (vein - 0.5) * 2.5);
+                vec3 turf_ = mix(paint * mix(vec3(0.88, 0.95, 0.84), vec3(0.98, 0.95, 0.93), dig), vec3(0.34, 0.35, 0.20 + 0.07 * alp_) * (1.0 - 0.45 * ash_) * (0.60 + 1.1 * grain_), (0.30 + 0.45 * high) * (1.0 - dig));
+                float bare = clamp(1.0 - ledge * (1.0 - 0.55 * high), 0.0, 1.0);
+                float steep = 1.0 - smoothstep(0.72, 0.93, n.y + (grit - 0.5) * 0.2);
+                bare = max(bare, steep) * smoothstep(0.03, 0.30, max(form.r, form.g) + steep * 0.4);
+                vec3 mount = mix(turf_, rock, bare);
+                float lit_ = mix(key, key_, max(bare, 0.35));
+                // Old snow lies on the lee ledges of the high realms.
+                float cover = ridge_at.x * 1.05 + (grain_ - 0.5) * 0.80 + (vein - 0.5) * 0.45 + (gash - 0.45) * 0.35;
+                // On the turf of the passes the drifts above are enough.
+                if (near_face >= 2) cover -= 0.9 * (1.0 - smoothstep(0.02, 0.22, max(form.r, form.g)));
+                float snow = smoothstep(0.42, 0.78, cover) * smoothstep(near_face >= 2 ? 0.40 : 0.50, near_face >= 2 ? 0.66 : 0.80, mix(n.y, turned.y, 0.55) + (grain_ - 0.5) * 0.40);
+                lit_ = mix(lit_, max(0.0, dot(normalize(mix(turned, n, 0.8)), normalize(VALLEY_SUN))), snow);
+                mount = mix(mount, near_snow(
+vec3(soil_at.x, bed_at, soil_at.y), lit_, grain_) * (near_face >= 2 ? 1.24 : 1.0), snow * 0.92);
+                mount *= 0.50 + 0.70 * lit_ + 0.10 * turned.y;
+
+                mount *= mix(0.42, 1.10, clamp(form.a * 1.25 + form.b * 0.8, 0.0, 1.0));
+                if (ridge_at.y < -0.05) {
+                    // Gorges fade into cold haze, lake beds into wet silt.
+                    float fall = smoothstep(-0.3, -6.4, ridge_at.y);
+                    vec3 damp = mix(mount, mount * vec3(0.55, 0.64, 0.74), smoothstep(-0.2, -3.0, ridge_at.y));
+                    float drift_ = tide_noise(soil_at * 0.22 + TIME * vec2(0.035, 0.018)) * 0.65 + tide_noise(soil_at * 0.61 - TIME * vec2(0.03, 0.05)) * 0.35;
+                    damp *= 1.0 - 0.62 * fall;
+                    damp = mix(damp, vec3(0.27, 0.34, 0.41), smoothstep(0.30, 1.0, fall) * smoothstep(0.30, 0.80, drift_) * 0.72 * form.g);
+                    vec3 silt = mix(mix(vec3(0.50, 0.46, 0.36), vec3(0.34, 0.31, 0.24), smoothstep(-0.16, -0.40, ridge_at.y)), vec3(0.14, 0.19, 0.18), smoothstep(-0.36, -1.05, ridge_at.y));
+                    if (boot > 0.004) {
+                        vec4 bed_ = near_field(1.0, brush, 212.0, tide_noise(soil_at * 0.6));
+                        silt *= mix(1.0, near_key(bed_.xy, 1.0) * (0.42 + 1.55 * bed_.a), boot);
+                    }
+                    mount = mix(damp, silt * (0.7 + 0.6 * grain_), clamp(form.b * 1.3, 0.0, 1.0) * smoothstep(-0.02, -0.16, ridge_at.y));
+                }
+                lawn = mix(lawn, mount, smoothstep(0.0, 0.16, max(max(relief_, 0.3 * (1.0 - smoothstep(0.80, 0.95, n.y))), max(raised * 0.5, abs(ridge_at.y) * 0.6))));
+            }
+            paint = lawn;
+            // Seen from straight above every pasture looks level. Light on the
+            // slopes, dry pale heights and deep green hollows tell them apart.
+            float climb = 1.0 - smoothstep(0.35, 1.2, abs(ridge_at.y));
+            float tilt = key - max(0.0, normalize(VALLEY_SUN).y);
+            paint *= mix(1.0, clamp(1.0 + tilt * 1.5, 0.68, 1.26), climb * (1.0 - 0.6 * max(form.r, form.g)));
+            float above = bed_at - ridge_at.y;
+            paint = mix(paint, vec3(dot(paint, vec3(0.3, 0.6, 0.1))) * vec3(1.16, 1.12, 1.02), 0.30 * smoothstep(3.0, 8.5, above) * climb * (1.0 - max(form.r, form.g)));
+            paint *= mix(vec3(1.0), vec3(1.08), smoothstep(2.5, 8.5, above) * (1.0 - max(form.r, form.g))) * mix(vec3(1.0), near_face == 2 ? vec3(0.93, 0.90, 0.86) : vec3(0.80, 0.90, 0.86), smoothstep(-0.8, -3.2, above));
+            // The long shadow of the mountains and of the old forest.
+            float dark = field.a * (1.0 - 0.75 * smoothstep(0.3, 2.0, ridge_at.y));
+            paint *= mix(vec3(1.0), near_face >= 2 ? vec3(0.54, 0.57, 0.62) : vec3(0.50, 0.57, 0.70), dark * 0.82);
+            paint = mix(paint, mix(vec3(0.80, 0.20, 0.04), vec3(1.0, 0.66, 0.20), smoothstep(0.45, 0.9, glow_)), smoothstep(0.05, 0.55, glow_) * 0.9);
+        }
+        if (country && ridge_at.x < -0.01) {
+            // Strand: pale dry sand with ripples and drift, a dark wet hem
+            // where the swell reaches, shingle and weed along the last tide.
+            float crisp_ = 1.0 - smoothstep(1.4, 4.2, max(length(dFdx(world)), length(dFdy(world))));
+            float dune = lr_soil_swell(world / 260.0 + 11.0), fleck = lr_soil_swell(world / 19.0 + 5.0);
+            float beach = smoothstep(0.22, 0.62, -ridge_at.x + (lr_soil_swell(world / 47.0) - 0.5) * 0.55 + (fleck - 0.5) * 0.22);
+            vec3 sand = mix(vec3(0.74, 0.63, 0.42), vec3(0.87, 0.77, 0.55), dune);
+            float warp = lr_soil_swell(world / 67.0) * 5.5 + lr_soil_swell(world / 29.0) * 1.3;
+            sand *= 0.96 + 0.08 * fleck + crisp_ * (0.055 * sin(dot(world, vec2(0.085, 0.215)) + warp) + 0.025 * cos(dot(world, vec2(0.17, 0.43)) + warp * 2.0));
+            vec4 grain = near_field(1.0, world, 212.0, dune);
+            sand *= mix(1.0, near_key(grain.xy, 0.7) * (0.72 + 0.72 * grain.a), crisp_ * 0.55);
+            float hem = smoothstep(-0.85, -1.30, ridge_at.y + (dune - 0.5) * 0.30);
+            float wrack = smoothstep(0.07, 0.0, abs(ridge_at.y + 0.80 - (dune - 0.5) * 0.30)) * smoothstep(0.42, 0.66, lr_soil_swell(world / 13.0 + 40.0));
+            sand = mix(sand, vec3(0.47, 0.40, 0.275), hem * 0.72);
+            sand = mix(sand, vec3(0.20, 0.19, 0.10), wrack * 0.55);
+            sand *= 0.58 + 0.46 * max(0.0, dot(normalize(form_n), normalize(VALLEY_SUN)));
+            paint = mix(paint, sand, beach);
+        }
+        float burnt = blight_cover(soil_at);
+        if (burnt > 0.004) {
+            float crisp_ = 1.0 - smoothstep(1.4, 4.2, max(length(dFdx(world)), length(dFdy(world))));
+            paint = mix(paint, blight_ink(soil_at, burnt, dot(open_plate(3, brush / 214.0), vec3(0.3, 0.6, 0.1)), crisp_), smoothstep(0.0, 0.42, burnt));
+        }
+        if (survey < 0.5) {
+            vec4 realm = lr_soil(soil_at);
+            if (max(max(realm.x, realm.y), max(realm.z, realm.w)) > 0.02) {
+                float crisp = 1.0 - smoothstep(1.4, 4.2, max(length(dFdx(world)), length(dFdy(world))));
+                float grain = lr_soil_swell(world / 23.0) * 0.46 + brush_mask * 0.34 + lr_soil_swell(world / 11.0) * 0.20;
+                // Where two peoples meet, their grounds blend into each other.
+                vec3 blend = vec3(0.0);
+                float total = 0.0;
+                float open = 1.0;
+                for (int i = 0; i < 4; i++) {
+                    if (lr_soil_people[i] < -0.5) continue;
+                    float cover = lr_soil_cover(realm[i], grain);
+                    if (cover < 0.008) continue;
+                    blend += realm_soil(int(lr_soil_people[i] + 0.5), world, crisp) * cover * cover * cover;
+                    total += cover * cover * cover;
+                    open *= 1.0 - cover;
+                }
+                if (total > 0.0) {
+                    paint = mix(paint, blend / total * (1.0 + slope * contour * 0.10), (1.0 - open) * 0.97);
+                }
+            }
+        }
+    } else if (surface == 5) {
+        float basin = mist_noise(world / 1950.0);
+        vec3 depth = mix(vec3(0.045, 0.195, 0.29), vec3(0.095, 0.405, 0.435), basin);
+        vec2 drift = p * 0.55;
+        vec2 chop = p;
+        if (archipelago_scale > 0.0) {
+            // Warm shallows along the four headlands, cold water beyond.
+            // Break the repeating ocean tile using the existing two samples.
+            vec2 q = abs(sector_local) / archipelago_scale;
+            vec2 bank = vec2(max(q.x,q.y),min(q.x,q.y));
+            float bay = length((bank-vec2(613.0,0.0))/vec2(217.0,385.0));
+            float cape = length((bank-vec2(271.0,0.0))/vec2(221.0,138.0));
+            float shelf = 1.0-smoothstep(0.86,1.56,min(bay,cape)+(basin-0.5)*0.37);
+            depth = mix(vec3(0.042,0.122,0.207),vec3(0.094,0.278,0.344),basin);
+            depth = mix(depth,vec3(0.121,0.46,0.456),shelf*0.83);
+            drift = p*0.56+vec2(basin*0.085,broad*0.018);
+            chop = mat2(vec2(0.79,0.36),vec2(-0.36,0.79))*p-vec2(0.04,0.05)*basin;
+        }
+        float shallows = 0.0;
+        float shore = 8.0;
+        if (field_box.z > 0.0) {
+            // Beyond the map the edge texel already reads as open sea.
+            shore = texture(field_map, clamp(field_at, vec2(0.002), vec2(0.998))).r * 8.0 - 1.05;
+            shore += (mist_noise(world / 118.0) - 0.5) * 0.85 * smoothstep(0.7, 2.6, shore);
+            shallows = 1.0 - smoothstep(0.4, 5.4, shore);
+            float reef = smoothstep(0.50, 0.80, mist_noise(world / 146.0 + 13.0)) * smoothstep(0.05, 0.75, shallows);
+            depth = mix(vec3(0.030, 0.128, 0.205), vec3(0.052, 0.215, 0.292), basin);
+            depth = mix(depth, vec3(0.080, 0.400, 0.415), shallows * 0.90);
+            depth = mix(depth, vec3(0.215, 0.520, 0.455), smoothstep(0.62, 1.0, shallows) * 0.62);
+            depth *= 1.0 - 0.30 * reef;
+        }
+        vec3 current = tile(5, drift + vec2(TIME * 0.018, -TIME * 0.009));
+        vec3 ripples = tile(5, chop + vec2(-TIME * 0.01, TIME * 0.015));
+        // Warm glints ride the intersection of two moving crests. Distant
+        // water resolves to broader currents instead of isolated bright pixels.
+        float distance_fade = smoothstep(0.006, 0.034, max(length(dFdx(p)), length(dFdy(p))));
+        float reflected = smoothstep(0.43, 0.65, min(current.g, ripples.g));
+        float near_weight = 1.0 - distance_fade;
+        vec3 flow = mix(current, ripples, 0.12 + 0.12 * near_weight);
+        paint = mix(depth, flow, 0.40 + 0.09 * near_weight);
+        paint += vec3(0.12, 0.11, 0.075) * reflected * near_weight;
+        // Sky reflected from short, broken wave fronts. Keep deep water dark.
+        float crest = sin(world.y * 0.28 + world.x * 0.035 + 12.0 * flow.r + TIME * 1.22);
+        float glint = (field_box.z > 0.0 ? 0.0 : 1.0) * smoothstep(0.78, 0.99, crest) * smoothstep(0.35, 0.56, flow.g);
+        vec3 reflection = moonbreak ? vec3(0.25, 0.42, 0.53) : vec3(0.53, 0.51, 0.39);
+        paint += reflection * glint * near_weight * cloud_strength * sky_detail * smoothstep(-0.65, 0.74, broad);
+        if (field_box.z > 0.0) {
+            // Small facets of sky, broken up in both directions.
+            vec2 facet = world / vec2(17.0, 8.5);
+            float a = mist_noise(facet + vec2(TIME * 0.42, -TIME * 0.31));
+            float b = mist_noise(facet * 1.37 - vec2(TIME * 0.37, TIME * 0.23) + 7.0);
+            float sparkle = smoothstep(0.74, 1.06, a * b * 1.55 + (flow.g - 0.45) * 0.55);
+            paint += vec3(0.22, 0.27, 0.25) * sparkle * near_weight * (0.35 + 0.65 * smoothstep(-0.4, 0.7, broad));
+            // Swell runs up the rock and breaks into torn, retreating bands.
+            float lace = mist_noise(world / 27.0 + vec2(TIME * 0.16, -TIME * 0.11)) * 0.62 + mist_noise(world / 11.0 - TIME * 0.2) * 0.38;
+            float phase = shore * 2.15 + TIME * 0.62 + (mist_noise(world / 210.0) - 0.5) * 5.0;
+            float band = pow(0.5 + 0.5 * sin(phase), 5.0) * smoothstep(3.4, 0.9, shore);
+            float wash = smoothstep(1.35, 0.25, shore + (lace - 0.5) * 0.9);
+            float torn = smoothstep(0.47, 0.74, lace + 0.16 * band + 0.10 * wash);
+            float surf = clamp((band * 0.70 + wash * 0.62) * torn + wash * 0.10, 0.0, 1.0);
+            paint *= 1.0 - 0.34 * smoothstep(1.5, 0.3, shore);
+            if (blight.w > 0.0) {
+                // The water around the gate carries its colour.
+                float taint = 1.0 - smoothstep(blight.w * 0.85, blight.w * 2.1, length(soil_at - blight.xy) + (basin - 0.5) * 22.0);
+                paint = mix(paint, vec3(0.115, 0.075, 0.205) * (0.55 + 1.6 * flow.g), taint * 0.62);
+                paint += vec3(0.20, 0.05, 0.30) * taint * smoothstep(0.52, 0.80, lace) * wash;
+            }
+            if (lake_bed > 0.5) {
+                // Lakes lie still: the bed shows through the shallows, a flat
+                // view meets the sky instead, and only a thin line laps ashore.
+                vec2 sway = (vec2(a, b) - 0.5) * 9.0;
+                float stone_ = near_field(1.0, world + sway, 212.0, basin).a;
+                vec3 bed_ = vec3(0.40, 0.385, 0.27) * (0.40 + 1.6 * stone_) * mix(vec3(1.0), vec3(0.42, 0.72, 0.66), smoothstep(0.0, 1.5, shore));
+                paint = mix(paint, bed_, (1.0 - smoothstep(0.15, 1.75, shore)) * 0.86);
+                float graze = 1.0 - smoothstep(0.12, 0.62, LR_EYE.y);
+                float wave = mist_noise(world / vec2(34.0, 9.0) + vec2(TIME * 0.21, TIME * 0.34)) * 0.6 + mist_noise(world / vec2(13.0, 4.1) - vec2(TIME * 0.31, TIME * 0.22)) * 0.4;
+                vec3 mirror = mix(vec3(0.115, 0.205, 0.215), vec3(0.50, 0.585, 0.62), smoothstep(0.30, 0.72, wave));
+                paint = mix(paint, mirror, (0.16 + 0.50 * graze) * smoothstep(0.1, 1.5, shore));
+                surf = smoothstep(0.42, 0.10, abs(shore - 0.18 - 0.16 * sin(TIME * 0.8 + mist_noise(world / 90.0) * 9.0)) + (lace - 0.5) * 0.35) * 0.42;
+            }
+            paint = mix(paint, vec3(0.74, 0.87, 0.85), surf * mix(0.46, 0.74, near_weight));
+
+        }
+    } else {
+        paint = mix(vec3(0.36, 0.37, 0.33), paint, 0.57);
+    }
+    vec3 grade = (surface == 5 || surface == 7) ? vec3(0.95, 1.02, 1.04) : vec3(1.04, 1.025, 1.0);
+    if (moonbreak) {
+        float luma = dot(paint, vec3(0.24,0.64,0.12));
+        vec3 moonlight = vec3(0.72,0.95,1.32);
+        if (surface == 0) {
+            paint = mix(paint.gbr,paint,0.73);
+            moonlight = vec3(0.67,1.02,1.24);
+            paint.b += 0.26*luma;
+        }
+        paint = mix(paint, vec3(luma), 0.14)*moonlight;
+    }
+    vec3 sky = moving_sky(world, broad, TIME, sky_detail);
+    // Restore separation in shaded grass, keep the cool lunar palette.
+    if (surface == 0 && !moonbreak) {
+        float value = dot(paint, vec3(0.24,0.64,0.12));
+        paint = mix(vec3(value), paint, 1.11);
+        paint *= mix(vec3(0.82,0.96,1.12),vec3(1.02,1.035,0.94),smoothstep(0.17,0.53,value));
+    }
+    // Atlas blending and coast/sky grades were authored in sRGB.
+    vec3 painted = max(paint * grade * sky, vec3(0.0));
+    // Distance desaturation keeps the infantry readable under the moving cloud cover.
+    float distant=1.-smoothstep(.24,1.17,lr_shown(camera_scale,vec3(soil_at.x,bed_at,soil_at.y)));
+    if(surface==0){
+        float luminance=dot(painted,vec3(.23,.66,.11));
+        painted=mix(painted,vec3(luminance)*vec3(.89,.97,1.06),.11+.10*distant);
+        painted*=vec3(.965,.978,1.);
+    }
+    float veil=.009+.039*distant;
+    if(surface!=5 && surface!=7){
+        // In the connected country puddles follow warped, turned ground, so no
+        // rim ever runs along the axes of the noise. Grass drinks its share.
+        vec2 seep=soil_at;
+        if(country)seep=mat2(vec2(.83,.56),vec2(-.56,.83))*soil_at+1.15*(vec2(tide_noise(soil_at*1.1),tide_noise(soil_at*1.1+19.))-.5)+.35*(vec2(tide_noise(soil_at*4.3+5.),tide_noise(soil_at*4.3+37.))-.5);
+        painted=lr_wet_ground(painted,seep,country?-.55:0.);
+    }
+    if(country)painted*=lr_canopy(soil_at);
+    vec3 shown=lr_day(valley_grade(painted,.52,.0,veil),INV_VIEW_MATRIX[3].y,0.);
+    ALBEDO=valley_glow(shown+lr_pool(soil_at,painted));
+}
+       

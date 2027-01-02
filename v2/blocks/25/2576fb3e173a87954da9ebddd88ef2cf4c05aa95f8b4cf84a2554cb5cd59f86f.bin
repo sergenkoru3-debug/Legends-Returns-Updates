@@ -1,0 +1,111 @@
+shader_type spatial;
+render_mode cull_back,depth_draw_opaque;
+// Buildings of the film sets (tools/menu/kasten.py).
+// COLOR: material, tint of the piece, worn edge, open sky. UV in units of the set.
+#include "air.gdshaderinc"
+uniform sampler2DArray stuff:repeat_enable,filter_linear_mipmap_anisotropic; // slope xy, height, tone
+uniform vec3 ink[20]:source_color;
+uniform vec4 look[20]; // sheet, tile size, roughness, metal
+uniform float glass=1.; // the evening behind the hall windows
+uniform float fires=0.; // strength of the baked light of torches and lanterns (CUSTOM0)
+varying vec4 warm_;
+varying float beat_;
+uniform vec3 people:source_color=vec3(.05,.12,.42);
+varying vec3 wp;
+varying vec3 wn;
+varying flat int kind;
+varying float tint;
+varying float worn;
+varying float open;
+bool stone_(int k){return k==0||k==1||k==4||k==6;}
+void vertex(){
+	kind=int(COLOR.r*255.+.5);
+	if(fires>0.){
+		beat_=CUSTOM0.a*6.2832;warm_=vec4(CUSTOM0.r*CUSTOM0.r*5.,0.,0.,0.);
+		vec3 q=vec3(CUSTOM0.g*2.-1.,0.,CUSTOM0.b*2.-1.);q.y=1.-abs(q.x)-abs(q.z);
+		if(q.y<0.){vec2 w=1.-abs(q.zx);q.x=q.x>=0.?w.x:-w.x;q.z=q.z>=0.?w.y:-w.y;}
+		warm_.yzw=normalize(q);
+	}
+	tint=COLOR.g;worn=COLOR.b;open=COLOR.a;
+	wp=(MODEL_MATRIX*vec4(VERTEX,1.)).xyz;
+	wn=normalize(mat3(MODEL_MATRIX)*NORMAL);
+}
+void fragment(){
+	vec3 n=normalize(wn);
+	vec3 t=cross(vec3(0.,1.,0.),n);
+	t=dot(t,t)<.09?vec3(1.,0.,0.):normalize(t);
+	vec3 d=cross(t,n);
+	vec4 how=look[kind];
+	vec4 a=texture(stuff,vec3(UV/how.y,how.x));
+	vec3 base=ink[kind];
+	if(kind==12)base=people;
+	float wide=st_noise(vec2(wp.x+wp.z*.7,wp.y*1.1+wp.z*.4)*.42),fine=st_noise(vec2(wp.x-wp.z,wp.y)*2.3);
+	bool stone=kind==0||kind==1||kind==4||kind==6;
+	vec3 c=base*(.38+1.30*a.a)*mix(.84,1.16,tint)*(.86+.28*wide);
+	float rough=how.z,metal=how.w,bump=.62;
+	c*=mix(.60,1.,smoothstep(.10,.50,a.b)); // joints lie in the dark
+	// a second, finer look for the close pictures
+	vec4 z=texture(stuff,vec3(UV*1.37+.31,6.));
+	float reach=length(CAMERA_POSITION_WORLD-wp),close=1.-smoothstep(3.,16.,reach);
+	float whole=fires>0.?smoothstep(26.,70.,reach):0.; // the castle as one picture: its lights carry far, slate and shade sink
+	if(stone_(kind))c*=mix(1.,.62+.80*z.a,close);
+	if(stone){
+		// warm and cool beds, soot and rain below every ledge, lichen where the light is soft
+		c*=mix(fires>0.?vec3(1.05,1.,.93):vec3(1.08,1.,.88),vec3(.90,.98,1.08),smoothstep(.3,.7,st_noise(wp.xz*.21+wp.y*.33)));
+		float run=st_noise(vec2((wp.x*1.3+wp.z)*3.4,wp.y*.42+wide));
+		c*=mix(.66,1.,smoothstep(.16,.62,run+(open-.5)*.55));
+		float moss=smoothstep(.56,.80,fine*.45+wide*.55+(1.-open)*.22)*smoothstep(-.1,.75,n.y+.45*(1.-smoothstep(.2,.8,open)));
+		c=mix(c,vec3(.075,.085,.030)*(.6+a.a),moss*.62);
+		c=mix(c,c*1.42+.012,worn*.55*smoothstep(.35,.65,fine+a.b*.3));
+	}else if(kind==2){
+		c*=mix(vec3(.90,.95,1.03),vec3(1.05,1.01,.96),smoothstep(.3,.75,st_noise(UV*2.2)))*mix(.88,1.06,smoothstep(.2,.8,st_noise(vec2(UV.x*5.,UV.y*.7))));
+		float moss=smoothstep(.62,.80,wide*.6+fine*.4);c=mix(c,vec3(.075,.085,.035),moss*.42);
+		if(fires>0.)c=mix(c,vec3(dot(c,vec3(.3,.55,.15))),.30)*mix(.86,.58,whole);
+	}else if(kind==11)c*=mix(vec3(.68,.72,.74),vec3(1.22,1.02,.86),st_noise(UV*3.4))*mix(1.,.70,smoothstep(.55,.8,wide));
+	vec3 fire=vec3(0.);
+	float night=mist.w,beat=.92+.08*sin(TIME*2.3+floor(wp.x*1.7)*2.+floor(wp.y*1.3));
+	vec3 eye=normalize(CAMERA_POSITION_WORLD-wp);
+	if(kind==9){
+		// glass: dark by day with the sky in it, warm once the lamps burn
+		vec2 g=abs(fract(UV*vec2(8.,6.))-.5);
+		float lead=smoothstep(.43,.48,max(g.x,g.y));
+		float lit=smoothstep(.12,.62,night+(fires>0.?.16:0.)+tint*.25-st_hash(floor(wp.xz*1.9)+floor(wp.y*1.1))*.35);
+		c=vec3(.020,.026,.034)*(1.-lead*.6);rough=.16;bump=.05;
+		fire=vec3(1.,.50,.16)*(1.-lead*.85)*(.10+2.3*lit)*beat*mix(.75,1.15,fine)*(1.+1.5*whole);
+	}else if(kind==16){
+		vec2 q=UV*7.,id=floor(q);float h=st_hash(id+floor(wp.y*.2));
+		vec2 g=abs(fract(q)-.5);float lead=smoothstep(.40,.47,max(g.x,g.y));
+		vec3 pane=h<.34?vec3(.06,.16,.85):h<.60?vec3(.85,.08,.07):h<.85?vec3(1.,.62,.12):vec3(.10,.55,.30);
+		c=pane*.05;rough=.18;bump=.05;
+		fire=mix(pane,vec3(1.,.72,.36),.34)*(1.-lead)*(.30+2.4*smoothstep(.1,.7,night))*beat*glass;
+	}else if(kind==17){fire=vec3(1.,.22,.03)*(1.2+2.2*smoothstep(.35,.7,st_noise(wp.xz*14.+TIME*.7)));bump=.2;}
+	else if(kind==7){c=base*(.75+.5*a.a);bump=.25;}
+	vec2 s=a.xy*2.-1.;
+	if(stone)s+=(z.xy*2.-1.)*.55*close;
+	vec3 m=normalize(n+(t*s.x+d*s.y)*bump);
+	vec3 RAW=c;
+	float shelter=smoothstep(.0,.75,open);
+	c*=mix(.42,1.,shelter);
+	float damp=sky_state.z*(.35+.65*max(0.,n.y));
+	NORMAL=normalize((VIEW_MATRIX*vec4(m,0.)).xyz);
+	ALBEDO=c*mix(1.,.62,damp*(1.-metal))*st_cloud(wp.xz);
+	ROUGHNESS=clamp(rough+(a.a-.5)*-.16-.5*damp,.10,1.);
+	METALLIC=metal;
+	SPECULAR=.42;
+	AO=mix(.30,1.,open)*mix(.6,1.,smoothstep(.05,.5,a.b));
+	AO_LIGHT_AFFECT=.22;
+	vec3 EMISSION_ADD=vec3(0.);
+	if(fires>0. && warm_.x>.002){
+		vec3 f=normalize(warm_.yzw+n*.001);float i=warm_.x*fires*(1.+3.2*whole)*(.93+.07*sin(TIME*6.1+beat_)*sin(TIME*2.7+beat_*1.7));
+		vec3 tone_=mix(vec3(1.,.44,.17),vec3(1.,.62,.31),clamp(i*.62,0.,1.));
+		i=3.3*pow(i,.62)*smoothstep(0.,.02,i); // the eye opens in the dark: far corners stay readable, nothing burns out
+		float rel=.38+.62*clamp(max(0.,dot(m,f))/max(.42,dot(n,f)),0.,1.6);
+		vec3 eye_=normalize(CAMERA_POSITION_WORLD-wp);
+		i=i/(1.+.46*i);
+		EMISSION_ADD+=tone_*i*(RAW*rel+vec3(.10)*pow(max(0.,dot(m,normalize(eye_+f))),28.)*(.25+sky_state.z));
+	}
+	// cool light that finds its way under vaults and awnings
+	if(fires>0.)EMISSION_ADD+=RAW*haze*(1.-shelter*.7)*(2.1+.7*n.y)*(1.-.45*whole)*mix(.5,1.,smoothstep(.05,.5,a.b));
+	EMISSION=fire+EMISSION_ADD;
+	FOG=st_air(wp,CAMERA_POSITION_WORLD);
+}

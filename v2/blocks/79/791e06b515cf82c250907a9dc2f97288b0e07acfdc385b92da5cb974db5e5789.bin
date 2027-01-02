@@ -1,0 +1,43 @@
+shader_type canvas_item;
+#include "res://scenes/coop/daytime.gdshaderinc"
+#include "res://scenes/coop/valley_light.gdshaderinc"
+#include "res://scenes/coop/relief.gdshaderinc"
+
+uniform float flexibility = 4.0;
+uniform float rhythm = 1.0;
+uniform float flutter = 0.6;
+
+float seed_from_root(vec2 root) {
+    return fract(sin(dot(floor(root * 0.17), vec2(127.1, 311.7))) * 43758.5453);
+}
+
+varying vec4 tint;
+
+void vertex() {
+    sky_detail = light_detail(CANVAS_MATRIX[0].xy);
+    tint = COLOR;
+    vec2 root = MODEL_MATRIX[3].xy;
+    tint.rgb *= moving_sky(root, valley_exposure(root), TIME, sky_detail);
+    float individual = seed_from_root(root);
+    float phase = dot(root, vec2(0.0013, 0.0007));
+    float gust = 0.55 + 0.45 * sin(TIME * 0.53 - phase);
+    float sway = sin(TIME * rhythm * (0.77 + individual * 0.45) + individual * 6.283);
+    float crown = clamp((0.93 - UV.y) / 0.93, 0.0, 1.0);
+    float ripple = sin(TIME * (2.1 + individual) + UV.y * 3.4 - phase * 0.8);
+    // Shade the lower branches and lift the sun-facing crown at vertex cost.
+    float facing = crown * (1.0-UV.x);
+    tint.rgb *= mix(vec3(0.81,0.89,0.95),vec3(1.13,1.10,1.02),crown);
+    tint.rgb += facing * vec3(0.19,0.13,0.055) * clamp(tint.r-0.52,0.0,0.9);
+    VERTEX.x += (flexibility * (0.35 * gust + gust * sway) + flutter * ripple) * (1.0 + 1.1 * lr_sky.z) * crown * crown;
+    VERTEX.y += flutter * 0.35 * ripple * crown;
+    LR_HOIST(VERTEX);
+}
+
+// Keep foliage detail while mipmaps suppress flicker during camera movement.
+void fragment() {
+    vec2 texels = UV / TEXTURE_PIXEL_SIZE;
+    float footprint = max(length(dFdx(texels)), length(dFdy(texels)));
+    float bias = mix(-0.35, 0.18, smoothstep(1.0, 3.5, footprint));
+    COLOR = tint * texture(TEXTURE, UV, bias);
+    COLOR.rgb = lr_day(COLOR.rgb,1000.,0.);
+}

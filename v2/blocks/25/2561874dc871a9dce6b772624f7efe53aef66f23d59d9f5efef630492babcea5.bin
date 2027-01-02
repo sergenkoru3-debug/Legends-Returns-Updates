@@ -1,0 +1,28 @@
+shader_type spatial;
+render_mode cull_disabled,depth_draw_never,blend_mix,shadows_disabled,unshaded;
+// Banks of mist in the gorge. INSTANCE_CUSTOM: seed, speed, strength, brightness.
+#include "air.gdshaderinc"
+varying flat vec4 own;
+varying vec3 wp;
+void vertex(){
+	own=INSTANCE_CUSTOM;
+	vec2 size=vec2(length(MODEL_MATRIX[0].xyz),length(MODEL_MATRIX[1].xyz));
+	vec3 at=MODEL_MATRIX[3].xyz+vec3(sin(TIME*.05*own.y+own.x*40.)*size.x*.10,sin(TIME*.11+own.x*17.)*.35,0.);
+	vec3 to=CAMERA_POSITION_WORLD-at;to.y*=.35;to=normalize(to);
+	vec3 side=normalize(cross(vec3(0.,1.,0.),to));
+	wp=at+side*VERTEX.x*size.x+cross(to,side)*VERTEX.y*size.y;
+	VERTEX=wp;
+	MODELVIEW_MATRIX=VIEW_MATRIX;
+}
+void fragment(){
+	vec2 p=UV*2.-1.;
+	vec2 q=UV*vec2(2.6,1.5)+own.x*31.+vec2(TIME*.018*own.y,0.);
+	float n=st_fbm(q+vec2(st_noise(q*1.7+3.),st_noise(q*1.9))*.7);
+	float a=smoothstep(.30,.78,n+.28*(1.-dot(p,p)))*pow(max(0.,1.-dot(p*vec2(1.,1.05),p)),1.3);
+	a*=smoothstep(4.,15.,length(wp-CAMERA_POSITION_WORLD))*own.z*(1.+.8*sky_state.y);
+	float s=pow(max(0.,dot(normalize(wp-CAMERA_POSITION_WORLD),sun_dir)),3.);
+	vec3 c=mix(haze*1.35,haze_sun*1.2,.22+.6*s)*own.w;
+	vec4 air=st_air(wp,CAMERA_POSITION_WORLD);
+	ALBEDO=mix(c,air.rgb,air.a);
+	ALPHA=clamp(a,0.,.85);
+}
